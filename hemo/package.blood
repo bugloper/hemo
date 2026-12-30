@@ -1,0 +1,11 @@
+/// `hemo`: a batteries-included web framework.
+Package {
+    name: "hemo"
+    version: "0.1.0"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "config", source: .Blood, caps: [.Env, .Fs] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "log", source: .Blood, caps: [.Clock, .Env, .Fs, .Stdio] }
+    ]
+}

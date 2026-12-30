@@ -1,0 +1,156 @@
+/// The files `hemo new` and `hemo generate` write. `NAME` is the app, `Thing`/`thing` a controller.
+namespace hemo_cli
+
+priv const PACKAGE: str = r#"Package {
+    name: "NAME"
+    version: "0.1.0"
+    entry: "NAME.main"
+    deps: [
+        Dep { name: "hemo", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}
+"#
+
+priv const WORKSPACE: str = r#"Workspace {
+    members: [".", "vendor/hemo"]
+    toolchain: "0.0.28"
+    grants: [
+        Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }
+        Grant { via: ["http", "tls"], source: .Blood, caps: [.Fs] }
+        Grant { via: ["http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
+    ]
+}
+"#
+
+priv const MAIN: str = r#"namespace NAME
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, Application } { hemo.main(Routes.Http.contract()) }
+}
+"#
+
+priv const APP: str = r#"/// How the application fits together. `hemo generate` adds lines above the `hemo:` markers.
+namespace NAME
+
+/// Every controller and the path it is mounted at. `hemo routes` prints the full table.
+@derive(http.Api)
+pub service Routes {
+    @http.mount(path: "/")
+    fn home(mut r: http.At<Home.Http.Routes>) -> http.Response
+    // hemo:mount
+}
+
+pub layer Routes.Live: Routes needs {
+    Home,
+    // hemo:need
+} {
+    fn home(mut r: http.At<Home.Http.Routes>) -> http.Response { Home.Http.handle(mut r) }
+    // hemo:handle
+}
+
+pub layer Application: hemo.App {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        let _ = http.ApiTable.register<Routes.Http.Routes>(mut b, 0)?
+    }
+
+    /// The request scope: everything here is built for one request and dropped after it.
+    /// Wrapping `http.App` layers go last; the last one sees the request first.
+    fn handle(context: hemo.Context, mut req: http.Request) -> http.Response {
+        provide {
+            hemo.Current.Of(context),
+            Home.Live,
+            // hemo:provide
+            Routes.Live,
+            Routes.Http.App,
+        } { http.App.handle(mut req) }
+    }
+}
+"#
+
+priv const HOME: str = r#"namespace NAME
+
+@derive(std.Json, Eq, Show)
+pub struct Welcome { pub message: str }
+
+@derive(http.Api)
+pub service Home {
+    @http.get(path: "/", body_plan: .Worker)
+    fn index() -> Welcome
+}
+
+pub layer Home.Live: Home {
+    fn index() -> Welcome { Welcome { message: "Welcome to NAME" } }
+}
+"#
+
+priv const HOME_TESTS: str = r#"namespace NAME
+
+test "the home page welcomes visitors" {
+    provide { Application, hemo.Testing } {
+        let r = hemo.get("/")
+        assert r.status == 200
+        assert r.json<Welcome>()?.message == "Welcome to NAME"
+    }
+}
+
+test "every route is safe to serve" {
+    provide { Application } { hemo.check_routes()? }
+}
+"#
+
+priv const CONTROLLER: str = r#"namespace NAME
+
+@derive(http.Api)
+pub service Thing {
+    @http.get(path: "/", body_plan: .Worker)
+    fn index() -> str
+
+    @http.get(path: "/{id}", body_plan: .Worker)
+    fn show(id: u64) -> str fails { hemo.Error }
+}
+
+pub layer Thing.Live: Thing {
+    fn index() -> str { "Thing.index" }
+    fn show(id: u64) -> str fails { hemo.Error } {
+        if id == 0 { fail .NotFound }
+        "Thing.show $id"
+    }
+}
+"#
+
+priv const CONTROLLER_TESTS: str = r#"namespace NAME
+
+test "thing: index and show" {
+    provide { Application, hemo.Testing } {
+        assert hemo.get("/thing").body_text()? == "Thing.index"
+        assert hemo.get("/thing/7").body_text()? == "Thing.show 7"
+        assert hemo.get("/thing/0").status == 404
+    }
+}
+"#
+
+priv const ENV_EXAMPLE: str = r#"# Copy to .env. Real environment variables win over this file.
+HEMO_ENV=development
+HOST=127.0.0.1
+PORT=3000
+HEMO_WORKERS=8
+HEMO_MAX_IN_FLIGHT=256
+HEMO_MAX_BODY=1048576
+HEMO_DRAIN_MS=10000
+"#
+
+priv const GITIGNORE: str = ".blood/\n.env\n/bin/\n"
+
+priv const README: str = r#"# NAME
+
+```sh
+hemo server                       # http://127.0.0.1:3000
+hemo test
+hemo routes
+hemo generate controller Posts
+```
+
+`app/app.blood` shows how requests flow. Controllers live in `app/controllers/`.
+Health checks: `/up` (running) and `/ready` (accepting traffic).
+"#

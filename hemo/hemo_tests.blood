@@ -1,0 +1,156 @@
+namespace hemo
+
+@derive(std.Json)
+struct Greeting { name: str }
+
+@derive(http.Api)
+service Demo {
+    @http.get(path: "/hello/{name}", body_plan: .Worker)
+    fn hello(name: str) -> str
+    @http.post(path: "/hello", status: 201, body_plan: .Worker)
+    @http.body(input)
+    fn create(input: Greeting) -> Greeting
+    @http.get(path: "/fail/{kind}", body_plan: .Worker)
+    fn broken(kind: str) -> str fails { Error }
+    @http.get(path: "/id", body_plan: .Worker)
+    fn id() -> str
+    @http.get(path: "/framed", body_plan: .Worker)
+    fn framed() -> http.Response
+}
+
+layer Demo.Live: Demo needs { Current } {
+    fn hello(name: str) -> str { "hello $name" }
+    fn create(input: Greeting) -> Greeting { Greeting { name: input.name.clone() } }
+    fn broken(kind: str) -> str fails { Error } {
+        match kind { "missing" => fail .NotFound, "taken" => fail .Conflict, _ => fail .Internal }
+    }
+    fn id() -> str { Current.request_id() }
+    fn framed() -> http.Response { http.Response.text(200, "x").with_header("X-Frame-Options", "SAMEORIGIN") }
+}
+
+layer DemoApp: App {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        let _ = http.ApiTable.register<Demo.Http.Routes>(mut b, 0)?
+    }
+    fn handle(context: Context, mut req: http.Request) -> http.Response {
+        provide { Current.Of(context), Demo.Live, Demo.Http.App } { http.App.handle(mut req) }
+    }
+}
+
+layer InlineApp: App {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { b.add(.Get, "/slow", 0)? }
+    fn handle(_context: Context, mut _req: http.Request) -> http.Response { http.Response.status(200) }
+}
+
+test "a request reaches its controller" {
+    provide { DemoApp, Testing } {
+        assert get("/hello/ada").body_text()? == "hello ada"
+        let made = post("/hello", Greeting { name: "bo" })
+        assert made.status == 201
+        assert made.json<Greeting>()?.name == "bo"
+    }
+}
+
+test "failures become statuses" {
+    provide { DemoApp, Testing } {
+        assert get("/fail/missing").status == 404
+        assert get("/fail/taken").status == 409
+        assert get("/fail/other").status == 500
+        assert get("/nowhere").status == 404
+        let wrong = call(http.TestReq.delete("/hello/ada"))
+        assert wrong.status == 405
+        assert wrong.has_header("Allow")
+        assert call(http.TestReq.post("/hello").body_text("{")).status == 422
+    }
+}
+
+test "the client, the controller and the log share one request id" {
+    provide { DemoApp, Testing } {
+        let r = get("/id")
+        let id = r.body_text()?
+        assert id.len() == 25
+        assert r.header("X-Request-Id") is .Some(sent) && sent == id
+    }
+}
+
+test "every response has security headers, and an app can override them" {
+    provide { DemoApp, Testing } {
+        for target in ["/hello/ada", "/nowhere", "/fail/other", "/up"] {
+            let r = get(target)
+            assert r.header("X-Content-Type-Options") is .Some(v) && v == "nosniff"
+            assert r.has_header("Content-Security-Policy")
+            assert !r.has_header("Strict-Transport-Security")
+        }
+        assert get("/framed").headers_all("X-Frame-Options") == ["SAMEORIGIN"]
+    }
+}
+
+test "HSTS is sent in production only" {
+    provide { DemoApp, std.Log.Null, std.sys.Clock.Fixed, Readiness.Always, Boot.Of(.Production, 1), Edge } {
+        assert http.call_exchange(http.TestReq.get("/up")).has_header("Strict-Transport-Security")
+    }
+}
+
+layer NotReady: Readiness { fn ready() -> bool { false } }
+
+test "readiness can fail while the process is still up" {
+    provide { DemoApp, std.Log.Null, std.sys.Clock.Fixed, NotReady, Boot.Test, Edge } {
+        assert http.call_exchange(http.TestReq.get("/up")).status == 200
+        assert http.call_exchange(http.TestReq.get("/ready")).status == 503
+    }
+}
+
+test "request logs leave out the query string" {
+    let ring = log.Ring.Buffer.new(8)
+    defer ring.close()
+    provide { DemoApp, std.sys.Clock.Fixed, std.Log.Null, log.Ring(ring), Readiness.Always, Boot.Test, Edge } {
+        assert http.call_exchange(http.TestReq.get("/hello/ada?token=secret")).status == 200
+    }
+    let records = ring.snapshot()
+    assert records.len() == 1
+    let text: str = ""
+    for f in records[0].fields { text.push("$f ") }
+    assert text.contains("/hello/ada")
+    assert text.contains("GET") && !text.contains("Method.")
+    assert !text.contains("secret")
+}
+
+test "a request the server refuses is still logged" {
+    let ring = log.Ring.Buffer.new(8)
+    defer ring.close()
+    provide { DemoApp, std.sys.Clock.Fixed, std.Log.Null, log.Ring(ring), NotReady, Boot.Test, Edge } {
+        assert http.call_exchange(http.TestReq.get("/ready")).status == 503
+        assert http.call_exchange(http.TestReq.get("/fail/other")).status == 500
+    }
+    assert [r.msg.clone() for r in ring.snapshot()] == ["refused before reaching the app", "request"]
+}
+
+test "boot refuses a route that would block the event loop" {
+    provide { DemoApp } { check_routes()? }
+    provide { InlineApp } {
+        let refused = try { check_routes()?; false } catch {
+            BootError.NotOnWorker { pattern } => pattern == "/slow",
+            _ => false,
+        }
+        assert refused
+    }
+}
+
+test "the route table lists every endpoint" {
+    let table = route_table(Demo.Http.contract())
+    assert table.contains("GET     /hello/{name}")
+    assert table.contains("POST    /hello ")
+}
+
+test "settings: defaults, then .env, then the environment" {
+    let d = config.Loader.new().decode<Settings>()?
+    assert d.port == 3000 && d.host == "127.0.0.1" && d.env == .Development
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.write_text(".env", "PORT=4000\nHEMO_WORKERS=2\n")?
+        std.sys.Env.TestControl.set("PORT", "5000")
+        let s = Settings.load()?
+        assert s.port == 5000
+        assert s.workers == 2
+    }
+    assert (try config.Loader.new().with_dotenv_str("HEMO_ENV=prod", "x").decode<Settings>()) is .Err(_)
+}

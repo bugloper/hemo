@@ -1,0 +1,22 @@
+# Design decisions
+
+Decisions 1 to 12 were reviewed and accepted on 2026-12-30. Decisions 13 to 17 were made while building Phase 1 and have not been reviewed.
+
+1. **Modular monolith.** One `hemo` package with namespaces, plus a CLI package.
+2. **PostgreSQL first.** Through `sql.pg`. SQLite stays available for fast tests, but features that depend on Postgres are tested on Postgres.
+3. **Type-safe, Active Record-inspired ORM.** Rows are plain structs. Queries are explicit; there is no lazy loading, because a field access can't declare `needs { sql.Db }`. Associations are loaded with explicit batched preloads.
+4. **Build on Blood's `http`, `sql`, `pg`, `pool`.** Rewriting them would cost months and be worse. The price is exposure to their churn.
+5. **Controllers are services, not classes.** Handlers with `needs` can't be stored in a table (tested), and `http.Api` already gives compile-checked routes, a typed client and OpenAPI.
+6. **Database routes run on workers.** Tested: inline handlers stall the whole server.
+7. **hemo owns its error type.** The orphan rule forbids mapping `sql.Error` to a status directly.
+8. **The CLI is `hemo`, not `blood`.** `blood new`, `blood test` and `blood run` belong to the compiler. So: `hemo new`, `hemo server`, `hemo db migrate`. `hemo test` prepares the database, then calls `blood test`.
+9. **No `hemo console` at first.** Blood is compiled and has no REPL.
+10. **Reversible migrations are hemo's job.** `sql.migrate` is forward-only and allows one migrator at a time. hemo adds `down`, status and an advisory lock.
+11. **Jobs use Postgres first.** A job can be enqueued in the same transaction as the data it refers to, with no extra server to run.
+12. **AWS-LC is the default crypto layer.** `crypto.Unaudited` was faster at Argon2id here (17 vs 30 ms), but maturity matters more for passwords. Cost: apps must grant `allow_ffi`.
+
+13. **`hemo new` copies the framework into `vendor/hemo`.** Blood accepts workspace members only inside the checkout, and hemo is not published. The copy makes an app self-contained, but upgrading means copying again. Replace this with a Git dependency once hemo has a public repository.
+14. **Boot fails if a route would run on the event loop.** The mistake is one missing attribute, and it stalls every connection. A warning would be missed.
+15. **Request logs contain the path but not the query string,** because query strings often carry tokens. Paths are logged as they are, so don't put secrets in them.
+16. **The default Content-Security-Policy allows only the app's own origin.** An app overrides any default header by setting it on its response.
+17. **`hemo generate` edits `app/app.blood` at `// hemo:` markers.** If a marker is missing it refuses and changes nothing.

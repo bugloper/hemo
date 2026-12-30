@@ -1,0 +1,35 @@
+/// The contract between hemo and an application.
+namespace hemo
+
+/// Facts about the request being handled.
+@derive(Copy)
+pub struct Context {
+    /// Unguessable per-process part of every request id.
+    priv boot_id: u64,
+    priv number: u64,
+}
+
+/// The id sent to the client as `X-Request-Id` and written on the request's log line.
+pub fn Context.request_id(c: Context) -> str {
+    let out = std.text.fmt_hex_u64(c.boot_id, 16)
+    out.push("-")
+    out.push(std.text.fmt_hex_u64(c.number, 8))
+    out
+}
+
+/// What an application provides. `handle` runs on many worker threads at once.
+pub shareable service App {
+    /// Registers routes with ids `0..n`. Every route must use `body_plan: .Worker`.
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict }
+    /// Builds the request scope and answers one matched request.
+    fn handle(context: Context, mut req: http.Request) -> http.Response
+}
+
+/// The current request, for controllers and anything they call.
+pub service Current {
+    fn request_id() -> str
+}
+
+pub layer Current.Of(context: Context): Current {
+    fn request_id() -> str { context.request_id() }
+}

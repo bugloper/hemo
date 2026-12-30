@@ -1,0 +1,17 @@
+/// Sends requests to an application in memory: no socket, no threads.
+namespace hemo
+
+/// Everything a test needs around an application:
+/// `provide { MyApp, hemo.Testing } { hemo.get("/") }`.
+pub layer Testing = { std.Log.Null, std.sys.Clock.Fixed, Readiness.Always, Boot.Test, Edge }
+
+/// Sends `req` through the same routing, headers and error handling as a real server.
+/// Controllers run on the calling thread.
+pub fn call(req: http.TestReq) -> http.TestRes needs { http.Exchange } { http.call_exchange(req) }
+
+pub fn get(target: str) -> http.TestRes needs { http.Exchange } { call(http.TestReq.get(target)) }
+
+/// Sends `body` as JSON.
+pub fn post<T: std.Json>(target: str, body: T) -> http.TestRes needs { http.Exchange } {
+    call(http.TestReq.post(target).header("Content-Type", "application/json").body_text(std.json.encode(body)))
+}

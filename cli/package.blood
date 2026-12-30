@@ -1,0 +1,7 @@
+/// The `hemo` command.
+Package {
+    name: "hemo_cli"
+    version: "0.1.0"
+    entry: "hemo_cli.main"
+    caps: [.Env, .Fs, .Process, .Stdio]
+}

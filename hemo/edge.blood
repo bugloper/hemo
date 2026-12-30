@@ -1,0 +1,116 @@
+/// Everything around the application: health checks, request ids, security headers, request logs.
+namespace hemo
+
+priv const UP_ID: u32 = 4_000_000_000
+priv const READY_ID: u32 = 4_000_000_001
+
+/// Whether this process should receive new traffic.
+pub service Readiness { fn ready() -> bool }
+pub layer Readiness.Always: Readiness { fn ready() -> bool { true } }
+
+/// Facts fixed when the process starts.
+pub service Boot {
+    fn env() -> Env
+    fn id() -> u64
+}
+pub layer Boot.Of(env: Env, id: u64): Boot {
+    fn env() -> Env { env }
+    fn id() -> u64 { id }
+}
+pub layer Boot.Test: Boot {
+    fn env() -> Env { .Test }
+    fn id() -> u64 { 1 }
+}
+
+priv fn context_of(boot_id: u64, meta: http.RequestMeta) -> Context {
+    Context { boot_id, number: meta.request_id }
+}
+
+pub fn method_name(m: http.Method) -> str {
+    match m {
+        .Get => "GET",
+        .Head => "HEAD",
+        .Post => "POST",
+        .Put => "PUT",
+        .Delete => "DELETE",
+        .Patch => "PATCH",
+        .Options => "OPTIONS",
+        .Connect => "CONNECT",
+        .Trace => "TRACE",
+        .Query => "QUERY",
+    }
+}
+
+/// Runs the application and writes one log line. The query string is left out because it often
+/// carries secrets.
+priv fn answer(boot_id: u64, meta: http.RequestMeta, mut req: http.Request) -> http.Response needs { App, std.Log, std.sys.Clock } {
+    let started = std.sys.Clock.now()
+    let context = context_of(boot_id, meta)
+    let response = if req.match_status == 405 {
+        http.Response.status_problem(405).with_header("Allow", req.allow)
+    } else if req.match_status == 404 || req.route_id == http.NO_ROUTE {
+        http.Response.status_problem(404)
+    } else {
+        App.handle(context, mut req)
+    }
+    let elapsed_us = (std.sys.Clock.now().wrapping_sub(started)) / 1000
+    let path = std.bytes.to_str(req.path()) ?? "(not utf-8)"
+    let method = method_name(req.method())
+    let id = context.request_id()
+    let level: std.log.Level = if response.status >= 500 { .Error } else { .Info }
+    std.Log.log(level, "hemo.request", "request", [
+        .Str("method", method),
+        .Str("path", path),
+        .Uint("status", response.status.to_u64()),
+        .Uint("us", elapsed_us),
+        .Str("request_id", id),
+    ])
+    response = response.with_header("X-Request-Id", id)
+    response
+}
+
+/// Adds a header unless the application already chose a value.
+priv fn default_header(mut head: http.ResponseHead, name: str, value: str) {
+    if head.header(name) is .None {
+        head = http.ResponseHead.with_header(head.clone(), name, value) ?? head.clone()
+    }
+}
+
+/// The reactor side. It answers health checks itself, so they work while every worker is busy.
+pub layer Edge: http.Exchange needs { App, Boot, Readiness, std.Log, std.sys.Clock } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        App.routes(mut b)?
+        b.add_with_plan(.Get, "/up", UP_ID, .Discard)?
+        b.add_with_plan(.Get, "/ready", READY_ID, .Discard)?
+    }
+
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        .Reply(match meta.route_id {
+            UP_ID => http.Response.text(200, "ok"),
+            READY_ID => if Readiness.ready() { http.Response.text(200, "ready") } else { http.Response.text(503, "not ready") },
+            _ => answer(Boot.id(), meta, mut req),
+        })
+    }
+
+    fn on_send(meta: http.RequestMeta, mut head: http.ResponseHead) {
+        // `answer` has already set the id on anything it logged. A failure without one was refused
+        // by the server itself (overload, body too large, bad request), so it is logged here.
+        if head.header("X-Request-Id") is .None {
+            let id = context_of(Boot.id(), meta).request_id()
+            if head.status >= 400 {
+                std.Log.log(.Warn, "hemo.request", "refused before reaching the app", [
+                    .Uint("status", head.status.to_u64()),
+                    .Str("request_id", id),
+                ])
+            }
+            default_header(mut head, "X-Request-Id", id)
+        }
+        default_header(mut head, "X-Content-Type-Options", "nosniff")
+        default_header(mut head, "X-Frame-Options", "DENY")
+        default_header(mut head, "Referrer-Policy", "strict-origin-when-cross-origin")
+        default_header(mut head, "Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
+        if Boot.env() is .Production {
+            default_header(mut head, "Strict-Transport-Security", "max-age=31536000")
+        }
+    }
+}

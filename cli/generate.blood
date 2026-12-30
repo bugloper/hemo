@@ -1,0 +1,87 @@
+/// Writing new apps and controllers.
+namespace hemo_cli
+
+/// A refusal to show the user. Nothing has been overwritten when one is raised.
+@derive(Eq, Show)
+pub struct Refused { pub why: str }
+
+priv fn write_new(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = std.path.parent(path) ?? "."
+    std.sys.Fs.make_dir_all(dir)?
+    std.sys.write_text(path, text)?
+}
+
+/// Creates an app at `path`, with a copy of the framework from `framework` in `vendor/hemo`.
+pub fn new_app(path: str, framework: str) -> Vec<str> needs { std.sys.Fs } fails { Refused, std.sys.IoError, std.Malformed } {
+    let name = std.path.file_name(path) ?? ""
+    if !is_app_name(name) {
+        fail Refused { why: "`$name` can't be an app name: use lowercase letters, digits and `_`, starting with a letter, and not a package hemo uses" }
+    }
+    if std.sys.Fs.exists(path)? { fail Refused { why: "`$path` already exists" } }
+    if !std.sys.Fs.exists(std.path.join(framework, "package.blood"))? {
+        fail Refused { why: "the hemo framework isn't at `$framework`: run the `hemo` built into `bin/` of a hemo checkout" }
+    }
+    let files: Vec<(str, str)> = [
+        ("package.blood", PACKAGE.clone()),
+        ("workspace.blood", WORKSPACE.clone()),
+        ("main.blood", MAIN.clone()),
+        ("app/app.blood", APP.clone()),
+        ("app/controllers/home.blood", HOME.clone()),
+        ("app/controllers/home_tests.blood", HOME_TESTS.clone()),
+        (".env.example", ENV_EXAMPLE.clone()),
+        (".gitignore", GITIGNORE.clone()),
+        ("README.md", README.clone()),
+    ]
+    let written: Vec<str> = []
+    for f in files {
+        write_new(std.path.join(path, f.0), f.1.replace("NAME", name))?
+        written.push(f.0.clone())
+    }
+    for entry in std.sys.Fs.list(framework)? {
+        if !entry.name.ends_with(".blood") || entry.name.ends_with("_tests.blood") { continue }
+        let text = std.sys.Fs.read_text(std.path.join(framework, entry.name))?
+        write_new(std.path.join(path, "vendor/hemo/${entry.name}"), text)?
+    }
+    written.push("vendor/hemo/")
+    written
+}
+
+priv fn insert_above(text: str, marker: str, line: str) -> str fails { Refused } {
+    let at = text.find("// hemo:$marker\n") catch {
+        NotFound {} => fail Refused { why: "app/app.blood has no `// hemo:$marker` line to add the controller above; add the marker back or wire it by hand" },
+    }
+    let start = at
+    while start > 0 && text.byte(start - 1) != '\n' { start -= 1 }
+    let indent = text[start..at]
+    "${text[0..start]}$indent$line\n${text[start..text.len()]}"
+}
+
+/// Adds a controller to the app in the current directory and mounts it.
+pub fn new_controller(raw: str) -> Vec<str> needs { std.sys.Fs } fails { Refused, std.sys.IoError, std.Malformed } {
+    let .Some(thing) = to_type_name(raw) else {
+        fail Refused { why: "`$raw` can't be a controller name: use letters, digits and `_`, starting with a letter" }
+    }
+    let file = to_file_name(thing)
+    if !std.sys.Fs.exists("app/app.blood")? { fail Refused { why: "run this from the root of a hemo app (app/app.blood is missing)" } }
+    let code = "app/controllers/$file.blood"
+    let tests = "app/controllers/${file}_tests.blood"
+    if std.sys.Fs.exists(code)? || std.sys.Fs.exists(tests)? { fail Refused { why: "`$code` or its tests already exist" } }
+    let app = std.sys.Fs.read_text("app/app.blood")?
+    if thing == "Routes" || thing == "Application" { fail Refused { why: "app/app.blood already defines `$thing`" } }
+    app = insert_above(app, "mount", "@http.mount(path: \"/$file\")\n    fn $file(mut r: http.At<$thing.Http.Routes>) -> http.Response")?
+    app = insert_above(app, "need", "$thing,")?
+    app = insert_above(app, "handle", "fn $file(mut r: http.At<$thing.Http.Routes>) -> http.Response { $thing.Http.handle(mut r) }")?
+    app = insert_above(app, "provide", "$thing.Live,")?
+    let name = app_namespace(app)?
+    write_new(code, CONTROLLER.replace("NAME", name).replace("Thing", thing))?
+    write_new(tests, CONTROLLER_TESTS.replace("NAME", name).replace("Thing", thing).replace("thing", file))?
+    std.sys.write_text("app/app.blood", app)?
+    [code, tests, "app/app.blood"]
+}
+
+priv fn app_namespace(app: str) -> str fails { Refused } {
+    for line in app.lines() {
+        if line.starts_with("namespace ") { return line["namespace ".len()..line.len()].trim() }
+    }
+    fail Refused { why: "app/app.blood has no namespace" }
+}

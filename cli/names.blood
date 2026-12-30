@@ -1,0 +1,43 @@
+namespace hemo_cli
+
+priv const RESERVED: [str; 15] = ["std", "hemo", "http", "config", "log", "sql", "html", "tls", "schedule", "toml", "abi", "bind", "cli", "ws", "test"]
+
+/// App names become Blood package names and namespaces.
+pub fn is_app_name(s: str) -> bool {
+    if s.is_empty() || !(s.byte(0) >= 'a' && s.byte(0) <= 'z') { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if !((b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_') { return false }
+    }
+    for r in RESERVED { if s == r { return false } }
+    true
+}
+
+/// `BlogPosts` or `blog_posts` to `BlogPosts`. `.None` unless it starts with a letter and has
+/// only ASCII letters, digits and `_`.
+pub fn to_type_name(s: str) -> Option<str> {
+    let out: str = ""
+    let upper = true
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == '_' { upper = true; continue }
+        let letter = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+        if !letter && !(i > 0 && b >= '0' && b <= '9') { return .None }
+        out.push_byte(if upper && b >= 'a' { b - 32 } else { b })
+        upper = false
+    }
+    if out.is_empty() { .None } else { .Some(out) }
+}
+
+/// `BlogPosts` to `blog_posts`.
+pub fn to_file_name(type_name: str) -> str {
+    let out: str = ""
+    for i in 0..type_name.len() {
+        let b = type_name.byte(i)
+        if b >= 'A' && b <= 'Z' {
+            if i > 0 { out.push("_") }
+            out.push_byte(b + 32)
+        } else { out.push_byte(b) }
+    }
+    out
+}

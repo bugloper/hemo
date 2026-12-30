@@ -1,0 +1,33 @@
+/// Failures a controller can declare, and the HTTP status each one answers with.
+namespace hemo
+
+/// The error type for controller actions. Clients see only the status, never internal detail.
+///
+/// Blood lets a package map only its own types to `http.Status`, so convert errors from other
+/// packages (such as `sql.Error`) into one of these.
+@derive(Copy, Eq, Show)
+pub enum Error {
+    BadRequest,
+    Unauthorized,
+    Forbidden,
+    NotFound,
+    Conflict,
+    Invalid,
+    Unavailable,
+    Internal,
+}
+
+impl http.Status for Error {
+    fn status(e: Self) -> u16 {
+        match e {
+            .BadRequest => 400,
+            .Unauthorized => 401,
+            .Forbidden => 403,
+            .NotFound => 404,
+            .Conflict => 409,
+            .Invalid => 422,
+            .Unavailable => 503,
+            .Internal => 500,
+        }
+    }
+}

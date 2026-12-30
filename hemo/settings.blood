@@ -1,0 +1,50 @@
+/// Server settings, read from the environment and an optional `.env` file.
+namespace hemo
+
+@derive(Copy, Eq, Show)
+pub enum Env { Development, Test, Production }
+
+impl config.Value for Env {
+    fn from_config(raw: str, key: str, origin: config.Origin) -> Env fails { config.Error } {
+        match raw {
+            "development" => .Development,
+            "test" => .Test,
+            "production" => .Production,
+            _ => {
+                let e = config.Error.new()
+                e.push(config.Issue.invalid_value(key, "development, test or production", raw, .Some(origin.clone()), false))
+                fail e
+            }
+        }
+    }
+}
+
+/// Each field's environment variable is named in its attribute. Real environment variables win
+/// over `.env`.
+@derive(config.Config)
+pub struct Settings {
+    @config.Config(key: "HEMO_ENV")
+    pub env: Env = .Development,
+    /// IPv4 address to listen on. Use `0.0.0.0` in a container.
+    @config.Config(key: "HOST")
+    pub host: str = "127.0.0.1",
+    @config.Config(key: "PORT")
+    pub port: u16 = 3000,
+    /// Threads that run controllers. `0` lets hemo choose.
+    @config.Config(key: "HEMO_WORKERS")
+    pub workers: u64 = 8,
+    /// Requests running or waiting for a worker. Any more are answered `503`.
+    @config.Config(key: "HEMO_MAX_IN_FLIGHT")
+    pub max_in_flight: u64 = 256,
+    @config.Config(key: "HEMO_MAX_BODY")
+    pub max_body: u64 = 1_048_576,
+    /// How long open requests get to finish at shutdown.
+    @config.Config(key: "HEMO_DRAIN_MS")
+    pub drain_ms: u64 = 10_000,
+}
+
+priv const SETTING_KEYS: [str; 7] = ["HEMO_ENV", "HOST", "PORT", "HEMO_WORKERS", "HEMO_MAX_IN_FLIGHT", "HEMO_MAX_BODY", "HEMO_DRAIN_MS"]
+
+pub fn Settings.load() -> Settings needs { std.sys.Fs, std.sys.Env } fails { config.Error } {
+    config.Loader.new().with_dotenv_file(".env", true).with_env_keys(SETTING_KEYS).decode<Settings>()?
+}
