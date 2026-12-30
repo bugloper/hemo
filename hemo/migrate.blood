@@ -1,0 +1,48 @@
+/// Schema changes, forwards and backwards.
+namespace hemo
+
+/// `version` is a UTC time, `YYYYMMDDHHMMSS`. `down` undoes `up`.
+@derive(Eq, Show)
+pub struct Migration { pub version: i64, pub name: str, pub up: str, pub down: str }
+
+@derive(sql.Row, Eq, Show)
+pub struct AppliedMigration { pub version: i64, pub name: str }
+
+/// Any number works, as long as every hemo process uses the same one.
+priv const MIGRATION_LOCK: i64 = 0x68656D6F
+
+/// Applies every migration that hasn't run, oldest first, each in its own transaction. Returns
+/// how many ran. Processes that start together take turns. The pool needs two connections.
+pub fn migrate(migrations: [Migration]) -> u64 needs { sql.Db } fails { sql.Error } {
+    let steps = [sql.Migration { version: m.version, name: m.name.clone(), up: m.up.clone() } for m in migrations]
+    sql.tx(|mut lock: sql.Tx| -> u64 {
+        let _ = lock.exec(sql"SELECT pg_advisory_xact_lock($MIGRATION_LOCK)")?
+        sql.migrate(steps.view_of())?
+    })?
+}
+
+/// Every migration that has run, oldest first.
+pub fn applied_migrations() -> Vec<AppliedMigration> needs { sql.Db } fails { sql.Error } {
+    let exists = sql"SELECT to_regclass('schema_migrations') IS NOT NULL".scalar<bool>()?
+    if !exists { return [] }
+    sql"SELECT version, name FROM schema_migrations ORDER BY version".query_as<AppliedMigration>()?
+}
+
+/// Undoes the newest applied migration and returns its name, or `.None` if there is nothing to
+/// undo. The change and its record go together or not at all.
+pub fn rollback(migrations: [Migration]) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql.tx(|mut lock: sql.Tx| -> Option<str> {
+        let _ = lock.exec(sql"SELECT pg_advisory_xact_lock($MIGRATION_LOCK)")?
+        let applied = applied_migrations()?
+        if applied.is_empty() { return .None }
+        let version = applied[applied.len() - 1].version
+        for m in migrations {
+            if m.version == version {
+                // Postgres runs a multi-statement script as one transaction.
+                sql.exec_script("${m.down}\n;\nDELETE FROM schema_migrations WHERE version = $version")?
+                return .Some(m.name.clone())
+            }
+        }
+        fail sql.Error.MigrationMismatch { version }
+    })?
+}

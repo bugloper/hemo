@@ -1,6 +1,6 @@
 # hemo architecture
 
-Status: **approved; Phase 1 is built.** hemo is **experimental** until Blood itself is stable. Evidence for the language claims is in [docs/BLOOD.md](docs/BLOOD.md). What exists today is listed in [ROADMAP.md](ROADMAP.md).
+Status: **approved; Phases 1 and 2 are built.** hemo is **experimental** until Blood itself is stable. Evidence for the language claims is in [docs/BLOOD.md](docs/BLOOD.md). What exists today is listed in [ROADMAP.md](ROADMAP.md).
 
 ## Philosophy
 
@@ -72,6 +72,8 @@ pub layer App.RequireAuth: http.App needs { http.App } {
 ```
 
 In `provide { App, Auth, Log }`, the **last** layer is outermost and sees the request first.
+
+`sql.Db` can't cross threads, so the process holds one shareable `hemo.Database` (the pool) and each request provides `hemo.Db`, which forwards to it. In tests, `hemo.TestDatabase` replaces only the first.
 
 Typed queries, tested. Passing `"yes"` for `active` does not compile:
 

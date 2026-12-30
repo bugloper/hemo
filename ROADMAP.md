@@ -1,6 +1,6 @@
 # Roadmap
 
-Phase 1 is built and passed its exit test on macOS arm64. There is no CI yet. A phase is finished when its exit test passes. No dates: Blood's rate of change makes them guesses.
+Phases 1 and 2 are built and passed their exit tests on macOS arm64. There is no CI yet. A phase is finished when its exit test passes. No dates: Blood's rate of change makes them guesses.
 
 | Phase | Scope | Exit test |
 |---|---|---|
@@ -29,8 +29,16 @@ The example app comes before jobs and mail, so real use can correct the core API
 | Worker pool, 503 when full, body limit, graceful shutdown | Checked live only |
 | `hemo server`, `hemo routes`, `hemo test` | Checked live only |
 | Request ID, headers and logs on 400 and 413 | **Partial:** Blood answers these below hemo |
+| Records, typed queries, pages, preloads, optimistic locking | Tested on Postgres 18 |
+| Migrations: apply, roll back, status, atomic failure | Tested on Postgres 18 |
+| Servers migrating at the same time | Checked live only |
+| Validation with 422 responses | Tested |
+| `hemo generate model`, `migration`, `scaffold` | Tested; output compiled and run by hand |
+| `hemo db create`, `drop`, `migrate`, `rollback`, `status` | Checked live only |
+| Statement timeout, Postgres stopping and returning | Checked live only |
+| TLS or password logins to Postgres | Not tried |
 | Linux | Not tried |
-| Phases 2 to 6 | Not started |
+| Phases 3 to 6 | Not started |
 
 ## Phase 1 results
 
@@ -44,3 +52,18 @@ The example app comes before jobs and mail, so real use can correct the core API
 | hemo | 38,782 to 49,369 | 2.2 to 3.2 ms |
 
 By the median runs, hemo costs about 20% of throughput here. hemo adds the request log, request ID and headers, which the baseline lacks; the cost of each has not been measured. Memory was 3.5 MB against 3.2 MB.
+
+## Phase 2 results
+
+- **Scaffold:** a generated app with two related resources created its databases, migrated, passed its tests and served create, read, update and delete over HTTP.
+- **Migrations:** six processes migrating one empty database together applied each migration once.
+- **Failures:** a locked table gave 503 after the 1 s limit set for the test. With Postgres stopped, requests got 503 in about 1 ms, `/up` stayed up, and the next request after Postgres returned succeeded.
+- **Speed:** 50 connections, 16 workers and 16 database connections, two 5 s runs on a laptop that was not idle, with Postgres on the same machine:
+
+| Route | Requests/s | p99 |
+|---|---|---|
+| No database | 47,226 to 51,597 | 2.0 to 2.3 ms |
+| One row by key | 19,862 to 25,628 | 4.4 to 12.1 ms |
+| A page of 20 rows with a count (two queries) | 8,280 to 15,544 | 5.8 to 23.5 ms |
+
+The spread between runs is too wide to use these numbers for comparisons.

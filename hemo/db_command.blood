@@ -1,0 +1,81 @@
+/// `hemo db ...`, run inside the application because its migrations are compiled in.
+namespace hemo
+
+priv fn is_database_url(url: str) -> bool { (try pg.Config.from_url(url)) is .Ok(_) }
+
+priv fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$line\n") ?? () }
+
+priv fn db_command(verb: str, settings: Settings, migrations: [Migration]) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, crypto.Crypto, tls.Tls } {
+    let url = settings.database_url.expose()
+    if !is_database_url(url) { return boot_failed("DATABASE_URL is missing or not a valid postgres:// URL") }
+    match verb {
+        "create" => for_each_database(settings, .Create),
+        "drop" => {
+            if settings.env is .Production { return boot_failed("`db drop` is disabled when HEMO_ENV is production") }
+            for_each_database(settings, .Drop)
+        }
+        "migrate" | "rollback" | "status" => {
+            let pool = open_pool(url, "", 2) catch { e => return boot_failed("$e") }
+            defer pool.close()
+            provide { sql.pg.Pooled(pool) } {
+                try { schema_command(verb, migrations)?; 0 } catch { e => db_failed(pool, e) }
+            }
+        }
+        _ => { std.sys.Stdio.eprintln("expected `db create|drop|migrate|rollback|status`"); 2 }
+    }
+}
+
+priv fn schema_command(verb: str, migrations: [Migration]) needs { sql.Db, std.sys.Stdio } fails { sql.Error } {
+    match verb {
+        "migrate" => say("${migrate(migrations)?} migrations applied"),
+        "rollback" => match rollback(migrations)? { .Some(name) => say("rolled back $name"), .None => say("nothing to roll back") },
+        _ => {
+            let applied = [m.version for m in applied_migrations()?]
+            for m in migrations { say("${if applied.contains(m.version) { "up  " } else { "down" }}  ${m.version}  ${m.name}") }
+        }
+    }
+}
+
+@derive(Copy)
+priv enum DatabaseVerb { Create, Drop }
+
+/// Creates or drops the main database, and the test one if it is set.
+priv fn for_each_database(settings: Settings, verb: DatabaseVerb) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, crypto.Crypto, tls.Tls } {
+    for url in [settings.database_url.expose().to_owned(), settings.test_database_url.expose().to_owned()] {
+        if url.is_empty() { continue }
+        let name = pg.Config.from_url(url) catch { _ => return boot_failed("TEST_DATABASE_URL is not a valid postgres:// URL") }
+        let pool = open_pool(url, "", 1, .Some("postgres")) catch { e => return boot_failed("$e") }
+        defer pool.close()
+        let code = provide { sql.pg.Pooled(pool) } {
+            try { create_or_drop(name.database, verb)?; 0 } catch { e => db_failed(pool, e) }
+        }
+        if code != 0 { return code }
+    }
+    0
+}
+
+priv fn create_or_drop(name: str, verb: DatabaseVerb) needs { sql.Db, std.sys.Stdio } fails { sql.Error } {
+    let exists = sql"SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = $name)".scalar<bool>()?
+    match verb {
+        .Create => if exists { say("$name already exists") } else {
+            let _ = sql"CREATE DATABASE ${sql.ident(name)}".exec()?
+            say("created $name")
+        },
+        .Drop => if exists {
+            let _ = sql"DROP DATABASE ${sql.ident(name)}".exec()?
+            say("dropped $name")
+        } else { say("$name does not exist") },
+    }
+}
+
+priv fn db_failed(pool: sql.pg.Pool, e: sql.Error) -> u8 needs { std.sys.Stdio } {
+    match pool.last_server_error() {
+        .Some(said) => std.sys.Stdio.eprintln("database error: ${said.message} (SQLSTATE ${said.code})"),
+        .None => match e {
+            .MigrationMismatch { version } => std.sys.Stdio.eprintln("migration $version was applied but its source is missing or has been changed since"),
+            .Usage => std.sys.Stdio.eprintln("migrations are invalid: versions must be unique, increasing, and newer than every applied one"),
+            _ => std.sys.Stdio.eprintln("database error: $e"),
+        },
+    }
+    1
+}

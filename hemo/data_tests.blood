@@ -1,0 +1,212 @@
+/// These run against the Postgres at `TEST_DATABASE_URL`.
+namespace hemo
+
+@derive(sql.Table, std.Json, Eq, Show)
+@sql.Table(name: "posts")
+struct Post {
+    id: i64,
+    title: str,
+    note: Option<str>,
+    lock_version: i64,
+    @sql.Table(sql_type: "TIMESTAMPTZ") created_at: Time,
+    @sql.Table(sql_type: "TIMESTAMPTZ") updated_at: Time,
+}
+
+@derive(sql.Table, Eq, Show)
+@sql.Table(name: "comments")
+struct Comment { id: i64, post_id: i64, body: str }
+
+@derive(std.Json, sql.Row, sql.Params)
+struct PostInput { title: str, note: Option<str> }
+
+@derive(sql.Row, sql.Params)
+struct CommentInput { post_id: i64, body: str }
+
+impl Validate for PostInput {
+    fn validate(p: Self, mut errors: Errors) {
+        errors.present("title", p.title)
+        errors.max_bytes("title", p.title, 10)
+    }
+}
+
+fn posts() -> Vec<Migration> {
+    [
+        Migration {
+            version: 1, name: "create_posts",
+            up: "CREATE TABLE posts (id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, title TEXT NOT NULL UNIQUE, note TEXT, lock_version BIGINT NOT NULL DEFAULT 0, created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now())",
+            down: "DROP TABLE posts",
+        },
+        Migration {
+            version: 2, name: "create_comments",
+            up: "CREATE TABLE comments (id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, post_id BIGINT NOT NULL REFERENCES posts (id), body TEXT NOT NULL); CREATE INDEX ON comments (post_id)",
+            down: "DROP TABLE comments",
+        },
+    ]
+}
+
+fn post(title: str) -> Post needs { sql.Db } fails { Error } { create<Post, PostInput>(PostInput { title: title.clone(), note: .None })? }
+
+test "records: create, find, update, delete" {
+    provide { TestPlatform } {
+        let url = test_url()?
+        provide { TestDatabase(url, posts()), Db } {
+            let made = post("one")?
+            assert made.id == 1 && made.title == "one" && made.note is .None
+            assert find<Post, i64>(1)? == made
+            let changed = update<Post, i64, PostInput>(1, PostInput { title: "two", note: .Some("n") })?
+            assert changed.title == "two" && changed.note == .Some("n")
+            assert changed.created_at == made.created_at
+            assert changed.updated_at.at.ns > made.updated_at.at.ns
+            delete<Post, i64>(1)?
+            assert (try find<Post, i64>(1)) is .Err(.NotFound)
+            assert (try delete<Post, i64>(1)) is .Err(.NotFound)
+            assert (try update<Post, i64, PostInput>(1, PostInput { title: "x", note: .None })) is .Err(.NotFound)
+        }
+    }
+}
+
+test "records: constraint failures become conflicts" {
+    provide { TestPlatform } {
+        let url = test_url()?
+        provide { TestDatabase(url, posts()), Db } {
+            let _ = post("one")?
+            assert (try post("one")) is .Err(.Conflict)
+            assert (try create<Comment, CommentInput>(CommentInput { post_id: 99, body: "b" })) is .Err(.Conflict)
+        }
+    }
+}
+
+test "queries: filter, order, limit, count, and values are never SQL" {
+    provide { TestPlatform } {
+        let url = test_url()?
+        provide { TestDatabase(url, posts()), Db } {
+            for t in ["a", "b", "c"] { let _ = post(t)? }
+            let c = Post.c()
+            assert [p.title.clone() for p in all<Post>().order(sql.desc(c.title)).limit(2).load()?] == ["c", "b"]
+            assert all<Post>().filter(sql.gt(c.id, 1i64)).count()? == 2
+            assert all<Post>().where(c.title, "b").first()? is .Some(p) && p.id == 2
+            assert all<Post>().where(c.title, "x' OR '1'='1").count()? == 0
+            assert all<Post>().filter(sql.is_null(c.note)).count()? == 3
+        }
+    }
+}
+
+test "queries: pages do not repeat rows when the sort has ties" {
+    provide { TestPlatform } {
+        let url = test_url()?
+        provide { TestDatabase(url, posts()), Db } {
+            for i in 0..5 { let _ = post("t$i")? }
+            let seen: Vec<i64> = []
+            for n in 1..=3 {
+                let p = all<Post>().order(sql.asc(Post.c().lock_version)).page(n, 2)?
+                assert p.total == 5 && p.page == n
+                for row in p.items { seen.push(row.id) }
+            }
+            assert seen == [1, 2, 3, 4, 5]
+            assert (try all<Post>().page(0, 2)) is .Err(.BadRequest)
+            assert (try all<Post>().page(1, 101)) is .Err(.BadRequest)
+            assert (try all<Post>().page(std.u64.MAX, 100)) is .Err(.BadRequest)
+        }
+    }
+}
+
+test "optimistic locking refuses a stale write" {
+    provide { TestPlatform } {
+        let url = test_url()?
+        provide { TestDatabase(url, posts()), Db } {
+            let p = post("one")?
+            let first = update_locked<Post, i64, PostInput>(p.id, p.lock_version, PostInput { title: "mine", note: .None })?
+            assert first.lock_version == 1
+            assert (try update_locked<Post, i64, PostInput>(p.id, p.lock_version, PostInput { title: "yours", note: .None })) is .Err(.Conflict)
+            assert (try update_locked<Post, i64, PostInput>(99, 0, PostInput { title: "none", note: .None })) is .Err(.NotFound)
+            assert find<Post, i64>(p.id)?.title == "mine"
+        }
+    }
+}
+
+test "preload groups children by parent" {
+    provide { TestPlatform } {
+        let url = test_url()?
+        provide { TestDatabase(url, posts()), Db } {
+            for t in ["a", "b", "c"] { let _ = post(t)? }
+            for id in [1i64, 1, 2] { let _ = create<Comment, CommentInput>(CommentInput { post_id: id, body: "x" })? }
+            let by_post = preload<Comment>(Comment.c().post_id, [1, 2, 3], |c| c.post_id)?
+            assert by_post.get_view(1) is .Some(xs) && xs.len() == 2
+            assert by_post.get_view(2) is .Some(ys) && ys.len() == 1
+            assert (by_post.get_view(3) is .Some(zs) && !zs.is_empty()) == false
+        }
+    }
+}
+
+test "a failed transaction leaves nothing behind" {
+    provide { TestPlatform } {
+        let url = test_url()?
+        provide { TestDatabase(url, posts()), Db } {
+            let refused = try {
+                let _ = sql.tx(|mut tx: sql.Tx| -> i64 {
+                    provide { sql.InTx(tx.id()) } {
+                        let _ = post("kept?")?
+                        post("kept?")?.id
+                    }
+                })?
+                false
+            } catch {
+                Error.Conflict => true,
+                _ => false,
+            }
+            assert refused
+            assert all<Post>().count()? == 0
+        }
+    }
+}
+
+test "migrations: status, rollback and reapply" {
+    provide { TestPlatform } {
+        let url = test_url()?
+        provide { TestDatabase(url, posts()), Db } {
+            assert [m.name.clone() for m in applied_migrations()?] == ["create_posts", "create_comments"]
+            assert migrate(posts())? == 0
+            assert rollback(posts())? == .Some("create_comments")
+            assert applied_migrations()?.len() == 1
+            assert migrate(posts())? == 1
+            let _ = rollback(posts())?
+            let _ = rollback(posts())?
+            assert rollback(posts())? is .None
+        }
+    }
+}
+
+test "migrations: a failing step changes nothing, in either direction" {
+    provide { TestPlatform } {
+        let url = test_url()?
+        provide { TestDatabase(url, posts()), Db } {
+            let bad = posts()
+            bad.push(Migration { version: 3, name: "bad", up: "CREATE TABLE extra (id INT); SELECT nope", down: "DROP TABLE comments; SELECT nope" })
+            assert (try migrate(bad)) is .Err(_)
+            assert applied_migrations()?.len() == 2
+            assert sql"SELECT to_regclass('extra') IS NULL".scalar<bool>()?
+            bad[2].up = "CREATE TABLE extra (id INT)"
+            assert migrate(bad)? == 1
+            assert (try rollback(bad)) is .Err(_)
+            assert applied_migrations()?.len() == 3
+            assert sql"SELECT to_regclass('comments') IS NOT NULL".scalar<bool>()?
+        }
+    }
+}
+
+test "validation reports every problem as a 422" {
+    let e = errors_in(PostInput { title: "  ", note: .None })
+    assert [i.message.clone() for i in e.items()] == ["can't be blank"]
+    assert errors_in(PostInput { title: "ok", note: .None }).items().is_empty()
+    let answered = try { check(PostInput { title: "far too long a title", note: .None })?; false } catch {
+        http.Answered { answer } => answer.status == 422
+    }
+    assert answered
+}
+
+test "Time survives JSON and refuses nonsense" {
+    let t = Time { at: std.time.parse_rfc3339("2026-12-31T01:02:03.5Z")? }
+    assert std.json.encode(t) == "\"2026-12-31T01:02:03.5Z\""
+    assert std.json.decode<Time>(std.json.encode(t))? == t
+    assert (try std.json.decode<Time>("\"soon\"")) is .Err(_)
+}

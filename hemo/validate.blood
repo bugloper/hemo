@@ -1,0 +1,55 @@
+/// Checking input before it is used.
+namespace hemo
+
+@derive(std.Json, Eq, Show)
+pub struct FieldError { pub field: str, pub message: str }
+
+/// Everything wrong with one input. All problems are reported together.
+@derive(Eq, Show)
+pub struct Errors { priv items: Vec<FieldError> }
+
+pub trait Validate {
+    fn validate(input: Self, mut errors: Errors)
+}
+
+/// Records `message` against `field` unless `ok`.
+pub fn Errors.check(mut e: Errors, field: str, ok: bool, message: str) {
+    if !ok { e.items.push(FieldError { field: field.clone(), message: message.clone() }) }
+}
+
+/// Requires something other than white space.
+pub fn Errors.present(mut e: Errors, field: str, value: str) {
+    e.check(field, !value.trim().is_empty(), "can't be blank")
+}
+
+/// Limits the length in bytes.
+pub fn Errors.max_bytes(mut e: Errors, field: str, value: str, max: u64) {
+    e.check(field, value.len() <= max, "is too long (at most $max bytes)")
+}
+
+pub fn Errors.items(e: Errors) -> [FieldError] from { e } { e.items.view_of() }
+
+/// Every problem with `input`; empty when it is valid.
+pub fn errors_in<T: Validate>(input: T) -> Errors {
+    let e = Errors { items: [] }
+    Validate.validate(input, mut e)
+    e
+}
+
+@derive(std.Json)
+priv struct InvalidBody {
+    @std.Json(rename: "type") priv kind: str,
+    priv title: str,
+    priv status: u16,
+    priv errors: Vec<FieldError>,
+}
+
+/// Answers `422` with a problem document that lists each field's error.
+pub fn check<T: Validate>(input: T) fails { http.Answered } {
+    let found = errors_in(input)
+    if !found.items.is_empty() {
+        fail http.Answered { answer: http.Response.problem_json(422, InvalidBody {
+            kind: "about:blank", title: "Invalid input", status: 422, errors: found.items.clone(),
+        }) }
+    }
+}

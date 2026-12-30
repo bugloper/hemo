@@ -1,11 +1,12 @@
 # Contributing
 
 ```sh
+export TEST_DATABASE_URL=postgres://USER@127.0.0.1:5432/hemo_test?sslmode=disable   # an empty database
 blood check --all-errors    # every definition
 blood test                  # every test
 ```
 
-Run both. `blood test` compiles only what tests reach, so it can pass while other code is broken.
+Run both, one after the other: two `blood` commands in the same project cancel each other. `blood test` compiles only what tests reach, so it can pass while other code is broken.
 
 - `hemo/` is the framework, `cli/` the `hemo` command. The files that `hemo new` writes are in `cli/templates.blood`.
 - **Never guess Blood syntax or APIs.** Look them up in `~/.blood/toolchains/v0.0.28/share/skill/std.sig` and `pkg.sig`, and prove unusual ideas in a small program first.

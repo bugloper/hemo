@@ -81,34 +81,36 @@ pub fn serve(settings: Settings)
     std.Log.info("stopped")
 }
 
-/// The body of an application's `main`. `my_app routes` prints the route table; with no
-/// arguments it serves. Returns the exit code.
-pub fn main(contract: http.ApiContract) -> u8
-    needs { App, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random }
+/// The body of an application's `main`. With no arguments it serves; `routes` prints the route
+/// table and `db ...` manages the database. Returns the exit code.
+pub fn main(settings: Settings, contract: http.ApiContract, migrations: [Migration]) -> u8
+    needs { App, std.Log, std.tasks.Tasks, std.sys.Env, std.sys.Stdio, std.sys.Signals, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, crypto.Crypto, tls.Tls }
 {
     let args = std.os.args()
-    if args.len() > 0 {
-        if args[0] == "routes" { return print_routes(contract) }
-        std.sys.Stdio.eprintln("unknown command `${args[0]}`; expected `routes` or nothing")
+    if args.len() == 1 && args[0] == "routes" { return print_routes(contract) }
+    if args.len() == 2 && args[0] == "db" { return db_command(args[1], settings, migrations) }
+    if !args.is_empty() {
+        std.sys.Stdio.eprintln("expected no arguments, `routes`, or `db create|drop|migrate|rollback|status`")
         return 2
     }
-    let settings = Settings.load() catch { e => { std.sys.Stdio.eprintln("configuration error: $e"); return 1 } }
-    let format: log.Stderr.Format = if settings.env is .Production { .Json } else { .Text }
-    provide { std.Log.Null, log.Stderr(log.Stderr.Config { format }) } {
-        try { serve(settings)?; 0 } catch {
-            BootError.NotOnWorker { pattern } => boot_failed("route `$pattern` must set `body_plan: .Worker`"),
-            BootError.RouteIds => boot_failed("application route ids must be 0..n"),
-            BootError.BadHost { host } => boot_failed("HOST `$host` is not an IPv4 address"),
-            BootError.NoWorkers => boot_failed("HEMO_MAX_IN_FLIGHT must be at least 1"),
-            http.WorkerLimitExceeded { requested, limit } => boot_failed("HEMO_WORKERS is $requested but this machine allows $limit"),
-            std.sys.IoError { kind, .. } => boot_failed("cannot serve on ${settings.host}:${settings.port}: $kind"),
-            std.os.Errno { .. } => boot_failed("the system random source failed"),
-            _ => boot_failed("two routes conflict"),
-        }
+    let url = settings.database_url.expose()
+    if url.is_empty() {
+        if !migrations.is_empty() { return boot_failed("DATABASE_URL is not set") }
+    } else if !is_database_url(url) { return boot_failed("DATABASE_URL is not a valid postgres:// URL") }
+    try { serve(settings)?; 0 } catch {
+        BootError.NotOnWorker { pattern } => boot_failed("route `$pattern` must set `body_plan: .Worker`"),
+        BootError.RouteIds => boot_failed("application route ids must be 0..n"),
+        BootError.BadHost { host } => boot_failed("HOST `$host` is not an IPv4 address"),
+        BootError.NoWorkers => boot_failed("HEMO_MAX_IN_FLIGHT must be at least 1"),
+        http.WorkerLimitExceeded { requested, limit } => boot_failed("HEMO_WORKERS is $requested but this machine allows $limit"),
+        std.sys.IoError { kind, .. } => boot_failed("cannot serve on ${settings.host}:${settings.port}: $kind"),
+        std.os.Errno { .. } => boot_failed("the system random source failed"),
+        _ => boot_failed("two routes conflict"),
     }
 }
 
-priv fn boot_failed(why: str) -> u8 needs { std.sys.Stdio } {
+/// Prints why the application can't start and returns the exit code for it.
+pub fn boot_failed(why: str) -> u8 needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("hemo could not start: $why")
     1
 }

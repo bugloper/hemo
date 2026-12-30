@@ -1,0 +1,85 @@
+/// Connecting to Postgres.
+namespace hemo
+
+/// The process's database: one connection pool shared by every worker. `sql.Db` can't cross
+/// threads, so each request provides `hemo.Db`, which forwards here.
+pub shareable service Database {
+    fn run(tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val], stmt_id: u64) -> sql.BatchOut fails { sql.Error }
+    fn run_batch(tx: sql.TxScope, ops: [sql.BatchOp]) -> Vec<sql.BatchOut> fails { sql.Error }
+    fn exec_script(s: str) fails { sql.Error }
+    fn begin(mode: sql.TxMode) -> u64 fails { sql.Error }
+    fn commit(tx_id: u64) fails { sql.Error }
+    fn rollback(tx_id: u64) fails { sql.Error }
+    fn run_savepoint(tx_id: u64, op: sql.SavepointOp, seq: u64) fails { sql.Error }
+}
+
+/// The database for one request.
+pub layer Db: sql.Db needs { Database } {
+    fn dialect() -> sql.Dialect { .Postgres }
+    fn run(tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val], stmt_id: u64) -> sql.BatchOut fails { sql.Error } { Database.run(tx, kind, s, params, stmt_id)? }
+    fn run_batch(tx: sql.TxScope, ops: [sql.BatchOp]) -> Vec<sql.BatchOut> fails { sql.Error } { Database.run_batch(tx, ops)? }
+    fn exec_script(s: str) fails { sql.Error } { Database.exec_script(s)? }
+    fn begin(mode: sql.TxMode) -> u64 fails { sql.Error } { Database.begin(mode)? }
+    fn commit(tx_id: u64) fails { sql.Error } { Database.commit(tx_id)? }
+    fn rollback(tx_id: u64) fails { sql.Error } { Database.rollback(tx_id)? }
+    fn run_savepoint(tx_id: u64, op: sql.SavepointOp, seq: u64) fails { sql.Error } { Database.run_savepoint(tx_id, op, seq)? }
+}
+
+/// Opens a pool without connecting; connections are made when first used.
+priv fn open_pool(url: str, options: str, max_size: u64, database: Option<str> = .None) -> sql.pg.Pool fails { sql.Error } {
+    let c = pg.Config.from_url(url) catch { _ => fail sql.Error.Connection }
+    if database is .Some(name) { c.database = name.clone() }
+    c.options = if c.options.is_empty() { options.clone() } else { "${c.options} $options" }
+    sql.pg.Pool.open(sql.pg.PoolConfig { pg: c, max_size })?
+}
+
+/// Logs a failure with what Postgres last said to this pool. When queries fail at the same time
+/// that can be about another one of them. Row values, which Postgres puts in `detail`, are left out.
+priv fn noted(pool: sql.pg.Pool, e: sql.Error) -> sql.Error needs { std.Log } {
+    let error = "$e"
+    match e {
+        .NotFound | .UniqueViolation | .ForeignKeyViolation => (),
+        // Postgres said nothing: it couldn't be reached.
+        .Connection => std.Log.log(.Error, "hemo.db", "can't reach the database", [.Str("error", error)]),
+        _ => {
+            let said = pool.last_server_error() ?? pg.ServerError {}
+            std.Log.log(.Error, "hemo.db", "query failed", [.Str("error", error), .Str("last_sqlstate", said.code), .Str("last_postgres_error", said.message)])
+        }
+    }
+    e
+}
+
+/// The pool behind `Database.Live`. Bad settings leave it closed; `hemo.main` reports them.
+priv fn open_live(settings: Settings) -> Option<sql.pg.Pool> {
+    let pool = open_pool(settings.database_url.expose(), "-c statement_timeout=${settings.db_timeout_ms}", settings.db_pool) catch { _ => return .None }
+    .Some(pool)
+}
+
+priv fn close_live(move pool: Option<sql.pg.Pool>) needs { std.sys.Net, std.sys.Poll, tls.Tls } {
+    match move pool { .Some(p) => sql.pg.Pool.close(move p), .None => () }
+}
+
+/// Connects to `DATABASE_URL`. Logs every query Postgres fails, except not-found and conflicts.
+pub layer Database.Live(settings: Settings): Database needs { std.Log, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, crypto.Crypto, tls.Tls } {
+    let pool: Option<sql.pg.Pool> = open_live(settings)
+    defer close_live(move pool)
+
+    fn run(tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val], stmt_id: u64) -> sql.BatchOut fails { sql.Error } { match pool { .Some(p) => provide { sql.pg.Pooled(p) } { sql.Db.run(tx, kind, s, params, stmt_id) catch { e => fail noted(p, e) } }, .None => fail sql.Error.Connection } }
+    fn run_batch(tx: sql.TxScope, ops: [sql.BatchOp]) -> Vec<sql.BatchOut> fails { sql.Error } { match pool { .Some(p) => provide { sql.pg.Pooled(p) } { sql.Db.run_batch(tx, ops) catch { e => fail noted(p, e) } }, .None => fail sql.Error.Connection } }
+    fn exec_script(s: str) fails { sql.Error } { match pool { .Some(p) => provide { sql.pg.Pooled(p) } { sql.Db.exec_script(s) catch { e => fail noted(p, e) } }, .None => fail sql.Error.Connection } }
+    fn begin(mode: sql.TxMode) -> u64 fails { sql.Error } { match pool { .Some(p) => provide { sql.pg.Pooled(p) } { sql.Db.begin(mode) catch { e => fail noted(p, e) } }, .None => fail sql.Error.Connection } }
+    fn commit(tx_id: u64) fails { sql.Error } { match pool { .Some(p) => provide { sql.pg.Pooled(p) } { sql.Db.commit(tx_id) catch { e => fail noted(p, e) } }, .None => fail sql.Error.Connection } }
+    fn rollback(tx_id: u64) fails { sql.Error } { match pool { .Some(p) => provide { sql.pg.Pooled(p) } { sql.Db.rollback(tx_id) catch { e => fail noted(p, e) } }, .None => fail sql.Error.Connection } }
+    fn run_savepoint(tx_id: u64, op: sql.SavepointOp, seq: u64) fails { sql.Error } { match pool { .Some(p) => provide { sql.pg.Pooled(p) } { sql.Db.run_savepoint(tx_id, op, seq) catch { e => fail noted(p, e) } }, .None => fail sql.Error.Connection } }
+}
+
+/// For tests that must not touch a database: every query fails.
+pub layer Database.None: Database {
+    fn run(_tx: sql.TxScope, _kind: sql.BatchKind, _s: str, _params: [sql.Val], _stmt_id: u64) -> sql.BatchOut fails { sql.Error } { fail sql.Error.Connection }
+    fn run_batch(_tx: sql.TxScope, _ops: [sql.BatchOp]) -> Vec<sql.BatchOut> fails { sql.Error } { fail sql.Error.Connection }
+    fn exec_script(_s: str) fails { sql.Error } { fail sql.Error.Connection }
+    fn begin(_mode: sql.TxMode) -> u64 fails { sql.Error } { fail sql.Error.Connection }
+    fn commit(_tx_id: u64) fails { sql.Error } { fail sql.Error.Connection }
+    fn rollback(_tx_id: u64) fails { sql.Error } { fail sql.Error.Connection }
+    fn run_savepoint(_tx_id: u64, _op: sql.SavepointOp, _seq: u64) fails { sql.Error } { fail sql.Error.Connection }
+}

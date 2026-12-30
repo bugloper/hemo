@@ -2,11 +2,11 @@
 
 A batteries-included web framework for [Blood](docs/BLOOD.md). It has Rails' conventions and generators, with the compiler checking the wiring.
 
-> **Experimental. Do not use it in production.** Blood itself says it is not ready for production, and hemo has completed only the first of six phases. There is no database, authentication or background work yet. See the [status table](ROADMAP.md#capability-status).
+> **Experimental. Do not use it in production.** Blood itself says it is not ready for production, and hemo has completed two of six phases. There is no authentication or background work yet. See the [status table](ROADMAP.md#capability-status).
 
 ## Start
 
-You need Blood v0.0.28.
+You need Blood v0.0.28 and Postgres.
 
 ```sh
 blood build cli -o bin/hemo        # from this directory
@@ -15,8 +15,11 @@ export PATH="$PWD/bin:$PATH"
 cd somewhere/else
 hemo new blog && cd blog
 blood pkg lock
+cp .env.example .env               # then set the two database URLs
+hemo generate scaffold Post title:str body:str?
+hemo db create && hemo db migrate
 hemo test
-hemo server                        # http://127.0.0.1:3000
+hemo server                        # http://127.0.0.1:3000/posts
 ```
 
 `hemo new` copies the framework into the app, so the binary must stay in this checkout's `bin/`.
@@ -49,17 +52,58 @@ Every route needs `body_plan: .Worker`. Without it an action would block the eve
 
 `hemo.Current.request_id()` returns the request's ID inside an action that declares `needs { hemo.Current }`.
 
+## Data
+
+Models are plain structs. Queries run only when you ask, and there is no lazy loading.
+
+```blood
+let c = Post.c()
+hemo.all<Post>().where(c.title, "Hi").order(sql.desc(c.id)).limit(20).load()?
+hemo.all<Post>().filter(sql.gt(c.id, 10)).page(1)?          // items, page, per_page, total
+hemo.find<Post, i64>(id)?                                   // or 404
+hemo.create<Post, PostInput>(input)?                        // returns the whole row
+hemo.update<Post, i64, PostInput>(id, input)?               // also sets updated_at
+hemo.update_locked<Post, i64, PostInput>(id, version, input)?  // 409 if someone else changed it
+hemo.delete<Post, i64>(id)?
+hemo.preload<Comment>(Comment.c().post_id, ids, |c| c.post_id)?  // one query, grouped by parent
+```
+
+`where` checks the value's type against the column when compiling. `sql.gt` and the other `sql.*` conditions don't. Values are always sent as parameters, never as SQL text. For anything else, write `sql"..."` and turn its failure into a response with `hemo.Error.from_sql(e)`.
+
+Failures become responses: missing row 404, unique or foreign key conflict 409, database down or too slow 503, anything else 500. The detail goes to the log, not the client.
+
+`hemo.check(input)?` runs the input's `hemo.Validate` rules and answers 422 with every problem. The action must declare `fails { hemo.Error, http.Answered }`.
+
+To make several changes together:
+
+```blood
+sql.tx(|mut tx: sql.Tx| -> i64 {
+    provide { sql.InTx(tx.id()) } { ... }    // every hemo call in here is in the transaction
+})?
+```
+
+## Migrations
+
+`hemo generate migration NAME` adds a file with an `up` and a `down`. Each migration runs in a transaction, and servers that migrate at the same time take turns. A migration older than the newest applied one is refused, so after merging a branch, give yours a newer version.
+
+`hemo db create|drop|migrate|rollback|status` manages the schema. A built app does the same with `bin/app db migrate`. `db drop` refuses to run when `HEMO_ENV` is `production`.
+
 ## Tests
 
 ```blood
 test "a missing post is a 404" {
-    provide { Application, hemo.Testing } {
-        assert hemo.get("/posts/0").status == 404
+    provide { hemo.TestPlatform } {
+        let url = hemo.test_url()?
+        provide { hemo.TestDatabase(url, migrations()), Application, hemo.Testing } {
+            assert hemo.testing.get("/posts/0").status == 404
+        }
     }
 }
 ```
 
-`hemo.get`, `hemo.post` (JSON) and `hemo.call` (any `http.TestReq`) run the full stack in memory. `blood test` compiles only what the tests reach, so run `blood check` too.
+`hemo.TestDatabase` gives each test its own migrated Postgres schema and drops it afterwards. A test that needs no database can use `provide { hemo.Database.None, Application, hemo.Testing }`.
+
+`hemo.testing` has `get`, `post`, `put`, `delete` and `call` (any `http.TestReq`). They run the full stack in memory. `blood test` compiles only what the tests reach, so run `blood check` too.
 
 ## Settings
 
@@ -69,6 +113,10 @@ Read from the environment, then `.env`, then these defaults:
 |---|---|---|
 | `HEMO_ENV` | `development` | `development`, `test` or `production`. Production logs JSON and sends HSTS |
 | `HOST`, `PORT` | `127.0.0.1`, `3000` | IPv4 address and port |
+| `DATABASE_URL` | none | Required once the app has migrations |
+| `TEST_DATABASE_URL` | none | Tests create and drop schemas here |
+| `HEMO_DB_POOL` | `8` | Most database connections |
+| `HEMO_DB_TIMEOUT_MS` | `5000` | Postgres cancels slower statements. `0` turns this off |
 | `HEMO_WORKERS` | `8` | Threads running controllers. `0` lets hemo choose |
 | `HEMO_MAX_IN_FLIGHT` | `256` | Requests running or queued before hemo answers 503 |
 | `HEMO_MAX_BODY` | `1048576` | Largest request body, in bytes |

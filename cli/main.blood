@@ -8,10 +8,20 @@ usage: hemo <command>
 
   new PATH                    create an app
   generate controller NAME    add a controller and mount it
+  generate scaffold NAME FIELDS...
+                              add a model and a controller to manage it
+  generate model NAME FIELDS...
+                              add a model and its table
+  generate migration NAME     add an empty schema change
+  db create|drop              create or delete this app's databases
+  db migrate|rollback|status  change or show the schema
   server                      build and run the app
   routes                      print the route table
   test [ARGS...]              run the app's tests (arguments go to `blood test`)
   version                     print the version
+
+FIELDS are name:type, where type is str, i64, bool, f64 or references. Add ? if it can be
+empty: hemo generate scaffold Comment post:references body:str rating:i64?
 """
 
 /// Runs `blood` in this terminal and returns its exit code.
@@ -39,7 +49,7 @@ priv fn report(files: Vec<str>) needs { std.sys.Stdio } fails { std.sys.IoError 
     for f in files { std.sys.Stdio.write_out("  create  $f\n")? }
 }
 
-pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+pub fn run(args: Vec<str>) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     let command = args.get_cloned(0) ?? "help"
     try {
         match command {
@@ -49,6 +59,10 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.St
                 0
             }
             "generate" | "g" if args.len() == 3 && args[1] == "controller" => { report(new_controller(args[2])?)?; 0 }
+            "generate" | "g" if args.len() == 3 && args[1] == "migration" => { report(new_migration(args[2])?)?; 0 }
+            "generate" | "g" if args.len() >= 3 && args[1] == "model" => { report(new_model(args[2], args[3..args.len()])?)?; 0 }
+            "generate" | "g" if args.len() >= 3 && args[1] == "scaffold" => { report(new_scaffold(args[2], args[3..args.len()])?)?; 0 }
+            "db" if args.len() == 2 => blood(["run", "--", "db", args[1].clone()]),
             "server" if args.len() == 1 => blood(["run"]),
             "routes" if args.len() == 1 => blood(["run", "--", "routes"]),
             "test" => {
@@ -67,4 +81,4 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.St
     }
 }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } { run(std.os.args()) }
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } { run(std.os.args()) }

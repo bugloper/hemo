@@ -17,6 +17,17 @@ pub enum Error {
     Internal,
 }
 
+/// Hides database detail from the client. `hemo.Database.Live` has already logged it.
+pub fn Error.from_sql(e: sql.Error) -> Error {
+    match e {
+        .NotFound => .NotFound,
+        .UniqueViolation | .ForeignKeyViolation => .Conflict,
+        .Constraint => .Invalid,
+        .Busy | .Timeout | .Connection => .Unavailable,
+        .Syntax { .. } | .Decode | .Transaction | .MigrationMismatch { .. } | .Usage | .Internal => .Internal,
+    }
+}
+
 impl http.Status for Error {
     fn status(e: Self) -> u16 {
         match e {

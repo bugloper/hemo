@@ -30,6 +30,18 @@ pub struct Settings {
     pub host: str = "127.0.0.1",
     @config.Config(key: "PORT")
     pub port: u16 = 3000,
+    /// `postgres://user:password@host:port/database`. Required once the app has migrations.
+    @config.Config(key: "DATABASE_URL")
+    pub database_url: std.Redacted<str> = std.Redacted.new(""),
+    /// Tests create and drop their own schemas here. Never point it at real data.
+    @config.Config(key: "TEST_DATABASE_URL")
+    pub test_database_url: std.Redacted<str> = std.Redacted.new(""),
+    /// Most connections this process opens.
+    @config.Config(key: "HEMO_DB_POOL")
+    pub db_pool: u64 = 8,
+    /// Postgres cancels any statement that runs longer. `0` turns this off.
+    @config.Config(key: "HEMO_DB_TIMEOUT_MS")
+    pub db_timeout_ms: u64 = 5_000,
     /// Threads that run controllers. `0` lets hemo choose.
     @config.Config(key: "HEMO_WORKERS")
     pub workers: u64 = 8,
@@ -43,7 +55,7 @@ pub struct Settings {
     pub drain_ms: u64 = 10_000,
 }
 
-priv const SETTING_KEYS: [str; 7] = ["HEMO_ENV", "HOST", "PORT", "HEMO_WORKERS", "HEMO_MAX_IN_FLIGHT", "HEMO_MAX_BODY", "HEMO_DRAIN_MS"]
+priv const SETTING_KEYS: [str; 11] = ["DATABASE_URL", "TEST_DATABASE_URL", "HEMO_DB_POOL", "HEMO_DB_TIMEOUT_MS", "HEMO_ENV", "HOST", "PORT", "HEMO_WORKERS", "HEMO_MAX_IN_FLIGHT", "HEMO_MAX_BODY", "HEMO_DRAIN_MS"]
 
 pub fn Settings.load() -> Settings needs { std.sys.Fs, std.sys.Env } fails { config.Error } {
     config.Loader.new().with_dotenv_file(".env", true).with_env_keys(SETTING_KEYS).decode<Settings>()?

@@ -1,0 +1,70 @@
+/// `name:type` arguments to `hemo generate model`.
+namespace hemo_cli
+
+@derive(Copy, Eq, Show)
+pub enum FieldKind { Text, Int, Bool, Float, Reference }
+
+pub struct Field { pub name: str, pub kind: FieldKind, pub optional: bool }
+
+priv const TAKEN: [str; 3] = ["id", "created_at", "updated_at"]
+priv const KEYWORDS: [str; 71] = [
+    "namespace", "priv", "fn", "struct", "enum", "const", "test", "requires", "ensures", "view", "mut", "move",
+    "let", "if", "else", "match", "loop", "for", "recur", "continue", "while", "return", "break", "region", "self",
+    "true", "false", "assert", "fail", "try", "provide", "scope", "fork", "all", "race", "quote", "dyn", "buf",
+    "simd", "is", "as", "in", "where", "from", "needs", "fails", "catch", "extern", "service", "layer", "bundle",
+    "default", "trait", "impl", "type", "linear", "defer", "copy", "errdefer", "shareable", "pub", "prop",
+    "str", "bool", "i64", "u64", "f64", "std", "http", "hemo", "sql",
+]
+
+pub fn parse_fields(specs: [str]) -> Vec<Field> fails { Refused } {
+    let fields: Vec<Field> = []
+    for spec in specs {
+        let f = parse_field(spec)?
+        for other in fields { if other.name == f.name { fail Refused { why: "field `${f.name}` is given twice" } } }
+        fields.push(move f)
+    }
+    if fields.is_empty() { fail Refused { why: "give at least one field, such as `title:str`" } }
+    fields
+}
+
+priv fn parse_field(spec: str) -> Field fails { Refused } {
+    let colon = spec.find(":") catch { NotFound {} => fail Refused { why: "`$spec` needs a type, such as `$spec:str`" } }
+    let name = spec[0..colon].clone()
+    let optional = spec.ends_with("?")
+    let kind: FieldKind = match spec[colon + 1..if optional { spec.len() - 1 } else { spec.len() }] {
+        "str" => .Text,
+        "i64" => .Int,
+        "bool" => .Bool,
+        "f64" => .Float,
+        "references" => .Reference,
+        _ => fail Refused { why: "`$spec`: the type must be str, i64, bool, f64 or references, with `?` after it if it can be empty" },
+    }
+    if !is_lower_name(name) {
+        fail Refused { why: "`$name` can't be a field name: use lowercase letters, digits and `_`, starting with a letter" }
+    }
+    if is_one_of(name, KEYWORDS) || is_one_of(name, TAKEN) { fail Refused { why: "`$name` is reserved; choose another field name" } }
+    Field { name: if kind is .Reference { "${name}_id" } else { name }, kind, optional }
+}
+
+pub fn Field.blood_type(f: Field) -> str {
+    let base = match f.kind { .Text => "str", .Int | .Reference => "i64", .Bool => "bool", .Float => "f64" }
+    if f.optional { "Option<$base>" } else { base }
+}
+
+pub fn Field.sql_type(f: Field) -> str {
+    let base = match f.kind {
+        .Text => "TEXT",
+        .Int => "BIGINT",
+        .Bool => "BOOLEAN",
+        .Float => "DOUBLE PRECISION",
+        .Reference => "BIGINT",
+    }
+    let null = if f.optional { "" } else { " NOT NULL" }
+    if f.kind is .Reference { "$base$null REFERENCES \"${plural(f.name[0..f.name.len() - 3])}\" (id)" } else { "$base$null" }
+}
+
+/// A value for the generated test.
+pub fn Field.sample(f: Field) -> str {
+    let base = match f.kind { .Text => "\"sample\"", .Int => "7", .Bool => "true", .Float => "1.5", .Reference => "1" }
+    if f.optional { ".Some($base)" } else { base }
+}

@@ -1,0 +1,36 @@
+/// A moment in time that can be a `TIMESTAMPTZ` column and an RFC 3339 JSON string.
+namespace hemo
+
+/// Give the column its type: `@sql.Table(sql_type: "TIMESTAMPTZ") pub created_at: hemo.Time`.
+@derive(Copy, Eq)
+pub struct Time { pub at: std.time.Timestamp }
+
+impl std.Show for Time {
+    fn show(t: Self, mut s: str) { s.push(std.time.format_rfc3339(t.at)) }
+}
+
+impl sql.FromVal for Time {
+    fn from_val(v: sql.Val) -> Time fails { sql.Error } {
+        let .Some(text) = v.as_str() else { fail sql.Error.Decode }
+        try { Time { at: pg.Timestamptz.parse(text)?.to_timestamp()? } } catch { _ => fail sql.Error.Decode }
+    }
+}
+
+impl sql.ToVal for Time {
+    fn to_val(t: Self) -> sql.Val fails { sql.Error } { sql.Val.Text(std.time.format_rfc3339(t.at)) }
+}
+
+impl sql.Param for Time {
+    fn write_sql(t: Self, mut b: sql.QueryBuilder) { b.push_to_val(t) }
+}
+
+impl std.Json for Time {
+    fn to_json(t: Self, mut out: [u8], mut at: u64) { std.json.put_str(mut out, mut at, std.time.format_rfc3339(t.at)) }
+    fn from_json(bytes: [u8], mut at: u64) -> Time fails { std.json.Bad } { Time.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Time fails { std.json.Bad } {
+        let start = at
+        let text = std.Json.from_json_at<str>(bytes, mut at, depth)?
+        Time { at: std.time.parse_rfc3339(text) catch { std.Malformed { .. } => fail std.json.Bad { at: start, field: .None, expected: "RFC 3339 time", found: .Str } } }
+    }
+    fn absent() -> Time fails { std.json.Bad } { fail std.json.Bad { at: 0, expected: "RFC 3339 time", found: .Missing } }
+}

@@ -2,14 +2,21 @@ namespace hemo_cli
 
 priv const RESERVED: [str; 15] = ["std", "hemo", "http", "config", "log", "sql", "html", "tls", "schedule", "toml", "abi", "bind", "cli", "ws", "test"]
 
+pub fn is_one_of(s: str, words: [str]) -> bool {
+    for w in words { if s == w { return true } }
+    false
+}
+
 /// App names become Blood package names and namespaces.
-pub fn is_app_name(s: str) -> bool {
+pub fn is_app_name(s: str) -> bool { is_lower_name(s) && !is_one_of(s, RESERVED) }
+
+/// Lowercase letters, digits and `_`, starting with a letter.
+pub fn is_lower_name(s: str) -> bool {
     if s.is_empty() || !(s.byte(0) >= 'a' && s.byte(0) <= 'z') { return false }
     for i in 0..s.len() {
         let b = s.byte(i)
         if !((b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_') { return false }
     }
-    for r in RESERVED { if s == r { return false } }
     true
 }
 
@@ -40,4 +47,12 @@ pub fn to_file_name(type_name: str) -> str {
         } else { out.push_byte(b) }
     }
     out
+}
+
+/// `post` to `posts`, `story` to `stories`, `box` to `boxes`. Irregular words come out wrong but
+/// usable (`persons`).
+pub fn plural(s: str) -> str {
+    if s.len() > 1 && s.ends_with("y") && !"aeiou".contains(s[s.len() - 2..s.len() - 1]) { return "${s[0..s.len() - 1]}ies" }
+    if s.ends_with("s") || s.ends_with("x") || s.ends_with("ch") || s.ends_with("sh") { return "${s}es" }
+    "${s}s"
 }

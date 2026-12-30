@@ -1,6 +1,6 @@
 # Design decisions
 
-Decisions 1 to 12 were reviewed and accepted on 2026-12-30. Decisions 13 to 17 were made while building Phase 1 and have not been reviewed.
+Decisions 1 to 12 were reviewed and accepted on 2026-12-30. Decisions 13 to 24 were made while building Phases 1 and 2 and have not been reviewed.
 
 1. **Modular monolith.** One `hemo` package with namespaces, plus a CLI package.
 2. **PostgreSQL first.** Through `sql.pg`. SQLite stays available for fast tests, but features that depend on Postgres are tested on Postgres.
@@ -20,3 +20,10 @@ Decisions 1 to 12 were reviewed and accepted on 2026-12-30. Decisions 13 to 17 w
 15. **Request logs contain the path but not the query string,** because query strings often carry tokens. Paths are logged as they are, so don't put secrets in them.
 16. **The default Content-Security-Policy allows only the app's own origin.** An app overrides any default header by setting it on its response.
 17. **`hemo generate` edits `app/app.blood` at `// hemo:` markers.** If a marker is missing it refuses and changes nothing.
+18. **The app loads settings once, in `main`, and passes them down.** Blood doesn't let a layer that threads share read the environment.
+19. **Data functions fail with `hemo.Error`, not `sql.Error`.** Controllers can then use `?` directly. The cost is that code needing the exact database failure must use `sql` itself.
+20. **Input structs are separate from models.** A client can set only the fields in `PostInput`, which rules out mass assignment.
+21. **Validation is an explicit function, not a derive.** It handles rules across fields with no attribute language to learn.
+22. **Each database test gets its own schema,** not a transaction that is rolled back. Tests can commit and run in parallel, at the price of running every migration per test.
+23. **Migrations are SQL.** hemo runs, orders, locks and reverses them, but doesn't wrap `CREATE TABLE` in an API.
+24. **The test client is `hemo.testing.*`** because `hemo.delete` removes a row.

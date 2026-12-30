@@ -25,6 +25,7 @@ pub fn new_app(path: str, framework: str) -> Vec<str> needs { std.sys.Fs } fails
         ("package.blood", PACKAGE.clone()),
         ("workspace.blood", WORKSPACE.clone()),
         ("main.blood", MAIN.clone()),
+        ("db/migrations.blood", MIGRATIONS.clone()),
         ("app/app.blood", APP.clone()),
         ("app/controllers/home.blood", HOME.clone()),
         ("app/controllers/home_tests.blood", HOME_TESTS.clone()),
@@ -46,37 +47,42 @@ pub fn new_app(path: str, framework: str) -> Vec<str> needs { std.sys.Fs } fails
     written
 }
 
-priv fn insert_above(text: str, marker: str, line: str) -> str fails { Refused } {
-    let at = text.find("// hemo:$marker\n") catch {
-        NotFound {} => fail Refused { why: "app/app.blood has no `// hemo:$marker` line to add the controller above; add the marker back or wire it by hand" },
+/// Files to write once everything has been checked, so a refusal changes nothing.
+priv struct Plan { priv name: str, priv files: Vec<(str, str)>, priv app: str, priv migrations: str }
+
+/// Reads the app in the current directory.
+priv fn open_app() -> Plan needs { std.sys.Fs } fails { Refused, std.sys.IoError, std.Malformed } {
+    for path in ["app/app.blood", "db/migrations.blood"] {
+        if !std.sys.Fs.exists(path)? { fail Refused { why: "run this from the root of a hemo app ($path is missing)" } }
     }
-    let start = at
+    let app = std.sys.Fs.read_text("app/app.blood")?
+    Plan { name: app_namespace(app)?, files: [], app, migrations: std.sys.Fs.read_text("db/migrations.blood")? }
+}
+
+priv fn Plan.add(mut p: Plan, path: str, text: str) needs { std.sys.Fs } fails { Refused, std.sys.IoError } {
+    if std.sys.Fs.exists(path)? { fail Refused { why: "`$path` already exists" } }
+    p.files.push((path.clone(), text.replace("NAME", p.name)))
+}
+
+priv fn Plan.write(p: Plan) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let written: Vec<str> = []
+    for f in p.files {
+        write_new(f.0, f.1)?
+        written.push(f.0.clone())
+    }
+    std.sys.write_text("app/app.blood", p.app)?
+    std.sys.write_text("db/migrations.blood", p.migrations)?
+    written
+}
+
+priv fn insert_above(path: str, text: str, marker: str, line: str) -> str fails { Refused } {
+    let start = text.find("// hemo:$marker\n") catch {
+        NotFound {} => fail Refused { why: "$path has no `// hemo:$marker` line to add to; put the marker back, or make the change by hand" },
+    }
+    let at = start
     while start > 0 && text.byte(start - 1) != '\n' { start -= 1 }
     let indent = text[start..at]
     "${text[0..start]}$indent$line\n${text[start..text.len()]}"
-}
-
-/// Adds a controller to the app in the current directory and mounts it.
-pub fn new_controller(raw: str) -> Vec<str> needs { std.sys.Fs } fails { Refused, std.sys.IoError, std.Malformed } {
-    let .Some(thing) = to_type_name(raw) else {
-        fail Refused { why: "`$raw` can't be a controller name: use letters, digits and `_`, starting with a letter" }
-    }
-    let file = to_file_name(thing)
-    if !std.sys.Fs.exists("app/app.blood")? { fail Refused { why: "run this from the root of a hemo app (app/app.blood is missing)" } }
-    let code = "app/controllers/$file.blood"
-    let tests = "app/controllers/${file}_tests.blood"
-    if std.sys.Fs.exists(code)? || std.sys.Fs.exists(tests)? { fail Refused { why: "`$code` or its tests already exist" } }
-    let app = std.sys.Fs.read_text("app/app.blood")?
-    if thing == "Routes" || thing == "Application" { fail Refused { why: "app/app.blood already defines `$thing`" } }
-    app = insert_above(app, "mount", "@http.mount(path: \"/$file\")\n    fn $file(mut r: http.At<$thing.Http.Routes>) -> http.Response")?
-    app = insert_above(app, "need", "$thing,")?
-    app = insert_above(app, "handle", "fn $file(mut r: http.At<$thing.Http.Routes>) -> http.Response { $thing.Http.handle(mut r) }")?
-    app = insert_above(app, "provide", "$thing.Live,")?
-    let name = app_namespace(app)?
-    write_new(code, CONTROLLER.replace("NAME", name).replace("Thing", thing))?
-    write_new(tests, CONTROLLER_TESTS.replace("NAME", name).replace("Thing", thing).replace("thing", file))?
-    std.sys.write_text("app/app.blood", app)?
-    [code, tests, "app/app.blood"]
 }
 
 priv fn app_namespace(app: str) -> str fails { Refused } {
@@ -84,4 +90,111 @@ priv fn app_namespace(app: str) -> str fails { Refused } {
         if line.starts_with("namespace ") { return line["namespace ".len()..line.len()].trim() }
     }
     fail Refused { why: "app/app.blood has no namespace" }
+}
+
+priv fn type_name(raw: str, what: str) -> str fails { Refused } {
+    let .Some(name) = to_type_name(raw) else {
+        fail Refused { why: "`$raw` can't be a $what name: use letters, digits and `_`, starting with a letter" }
+    }
+    if name == "Routes" || name == "Application" || name == "Home" { fail Refused { why: "every app already defines `$name`" } }
+    name
+}
+
+/// Mounts controller `thing` at `/path`.
+priv fn Plan.mount(mut p: Plan, thing: str, path: str) fails { Refused } {
+    let file = "app/app.blood"
+    p.app = insert_above(file, p.app, "mount", "@http.mount(path: \"/$path\")\n    fn $path(mut r: http.At<$thing.Http.Routes>) -> http.Response")?
+    p.app = insert_above(file, p.app, "need", "$thing,")?
+    p.app = insert_above(file, p.app, "handle", "fn $path(mut r: http.At<$thing.Http.Routes>) -> http.Response { $thing.Http.handle(mut r) }")?
+    p.app = insert_above(file, p.app, "provide", "$thing.Live,")?
+}
+
+/// Adds a controller to the app in the current directory and mounts it.
+pub fn new_controller(raw: str) -> Vec<str> needs { std.sys.Fs } fails { Refused, std.sys.IoError, std.Malformed } {
+    let thing = type_name(raw, "controller")?
+    let file = to_file_name(thing)
+    let p = open_app()?
+    p.mount(thing, file)?
+    p.add("app/controllers/$file.blood", CONTROLLER.replace("Thing", thing))?
+    p.add("app/controllers/${file}_tests.blood", CONTROLLER_TESTS.replace("Thing", thing).replace("thing", file))?
+    p.write()?
+}
+
+/// Adds a migration. Its version is the current time, or one more than the newest migration if
+/// that is later.
+priv fn Plan.migration(mut p: Plan, name: str, up: str, down: str) needs { std.sys.Fs, std.sys.Clock } fails { Refused, std.sys.IoError } {
+    let stamp: str = ""
+    let now = std.time.format_rfc3339(std.sys.Clock.wall())
+    for i in 0.."2026-01-01T00:00:00".len() { if now.byte(i) >= '0' && now.byte(i) <= '9' { stamp.push_byte(now.byte(i)) } }
+    let version = stamp.parse_u64() ?? 0
+    if std.sys.Fs.exists("db/migrations")? {
+        for entry in std.sys.Fs.list("db/migrations")? {
+            if entry.name.len() > 15 { version = std.num.max(version, (entry.name[1..15].parse_u64() ?? 0) + 1) }
+        }
+    }
+    p.migrations = insert_above("db/migrations.blood", p.migrations, "migration", "m${version}_$name(),")?
+    p.add("db/migrations/m${version}_$name.blood",
+        MIGRATION.replace("FUNCTION", "m${version}_$name").replace("VERSION", "$version").replace("TITLE", name)
+            .replace("UP\n", "$up\n").replace("DOWN\n", "$down\n"))?
+}
+
+pub fn new_migration(raw: str) -> Vec<str> needs { std.sys.Fs, std.sys.Clock } fails { Refused, std.sys.IoError, std.Malformed } {
+    let name = to_file_name(type_name(raw, "migration")?)
+    let p = open_app()?
+    p.migration(name, "-- SQL that makes the change", "-- SQL that undoes it")?
+    p.write()?
+}
+
+/// Adds a model, its input type and its table.
+priv fn Plan.model(mut p: Plan, thing: str, fields: [Field]) needs { std.sys.Fs, std.sys.Clock } fails { Refused, std.sys.IoError } {
+    let table = plural(to_file_name(thing))
+    let members: str = ""
+    let rules: str = ""
+    let columns: str = ""
+    let indexes: str = ""
+    for f in fields {
+        members.push("    pub ${f.name}: ${f.blood_type()},\n")
+        columns.push("                \"${f.name}\" ${f.sql_type()},\n")
+        if f.kind is .Text && !f.optional { rules.push("\n        errors.present(\"${f.name}\", input.${f.name})") }
+        if f.kind is .Reference { indexes.push(";\n            CREATE INDEX ON \"$table\" (\"${f.name}\")") }
+    }
+    let unused = rules.is_empty()
+    p.migration("create_$table",
+        "CREATE TABLE \"$table\" (\n                id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,\n${columns}                created_at TIMESTAMPTZ NOT NULL DEFAULT now(),\n                updated_at TIMESTAMPTZ NOT NULL DEFAULT now()\n            )$indexes",
+        "DROP TABLE \"$table\"")?
+    p.add("app/models/${to_file_name(thing)}.blood", MODEL
+        .replace("TABLE", table).replace("FIELDS", members)
+        .replace("INPUT", if unused { "_input" } else { "input" }).replace("ERRORS", if unused { "_errors" } else { "errors" })
+        .replace("RULES", if unused { "" } else { "$rules\n    " })
+        .replace("Thing", thing))?
+}
+
+pub fn new_model(raw: str, specs: [str]) -> Vec<str> needs { std.sys.Fs, std.sys.Clock } fails { Refused, std.sys.IoError, std.Malformed } {
+    let thing = type_name(raw, "model")?
+    let fields = parse_fields(specs)?
+    let p = open_app()?
+    p.model(thing, fields)?
+    p.write()?
+}
+
+/// Adds a model and a controller that can list, read, create, update and delete it.
+pub fn new_scaffold(raw: str, specs: [str]) -> Vec<str> needs { std.sys.Fs, std.sys.Clock } fails { Refused, std.sys.IoError, std.Malformed } {
+    let thing = type_name(raw, "model")?
+    let fields = parse_fields(specs)?
+    let table = plural(to_file_name(thing))
+    let things = type_name(table, "controller")?
+    let p = open_app()?
+    p.model(thing, fields)?
+    p.mount(things, table)?
+    p.add("app/controllers/$table.blood", RESOURCE.replace("Things", things).replace("Thing", thing))?
+    let sample: str = ""
+    let child = false
+    for f in fields {
+        if !sample.is_empty() { sample.push(", ") }
+        sample.push("${f.name}: ${f.sample()}")
+        if f.kind is .Reference { child = true }
+    }
+    p.add("app/controllers/${table}_tests.blood", (if child { CHILD_TESTS } else { RESOURCE_TESTS })
+        .replace("Thing", thing).replace("TABLE", table).replace("SAMPLE", sample))?
+    p.write()?
 }

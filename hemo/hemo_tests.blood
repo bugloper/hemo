@@ -44,8 +44,8 @@ layer InlineApp: App {
 
 test "a request reaches its controller" {
     provide { DemoApp, Testing } {
-        assert get("/hello/ada").body_text()? == "hello ada"
-        let made = post("/hello", Greeting { name: "bo" })
+        assert hemo.testing.get("/hello/ada").body_text()? == "hello ada"
+        let made = hemo.testing.post("/hello", Greeting { name: "bo" })
         assert made.status == 201
         assert made.json<Greeting>()?.name == "bo"
     }
@@ -53,20 +53,20 @@ test "a request reaches its controller" {
 
 test "failures become statuses" {
     provide { DemoApp, Testing } {
-        assert get("/fail/missing").status == 404
-        assert get("/fail/taken").status == 409
-        assert get("/fail/other").status == 500
-        assert get("/nowhere").status == 404
-        let wrong = call(http.TestReq.delete("/hello/ada"))
+        assert hemo.testing.get("/fail/missing").status == 404
+        assert hemo.testing.get("/fail/taken").status == 409
+        assert hemo.testing.get("/fail/other").status == 500
+        assert hemo.testing.get("/nowhere").status == 404
+        let wrong = hemo.testing.call(http.TestReq.delete("/hello/ada"))
         assert wrong.status == 405
         assert wrong.has_header("Allow")
-        assert call(http.TestReq.post("/hello").body_text("{")).status == 422
+        assert hemo.testing.call(http.TestReq.post("/hello").body_text("{")).status == 422
     }
 }
 
 test "the client, the controller and the log share one request id" {
     provide { DemoApp, Testing } {
-        let r = get("/id")
+        let r = hemo.testing.get("/id")
         let id = r.body_text()?
         assert id.len() == 25
         assert r.header("X-Request-Id") is .Some(sent) && sent == id
@@ -76,12 +76,12 @@ test "the client, the controller and the log share one request id" {
 test "every response has security headers, and an app can override them" {
     provide { DemoApp, Testing } {
         for target in ["/hello/ada", "/nowhere", "/fail/other", "/up"] {
-            let r = get(target)
+            let r = hemo.testing.get(target)
             assert r.header("X-Content-Type-Options") is .Some(v) && v == "nosniff"
             assert r.has_header("Content-Security-Policy")
             assert !r.has_header("Strict-Transport-Security")
         }
-        assert get("/framed").headers_all("X-Frame-Options") == ["SAMEORIGIN"]
+        assert hemo.testing.get("/framed").headers_all("X-Frame-Options") == ["SAMEORIGIN"]
     }
 }
 

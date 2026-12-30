@@ -2,16 +2,76 @@
 namespace hemo
 
 /// Everything a test needs around an application:
-/// `provide { MyApp, hemo.Testing } { hemo.get("/") }`.
+/// `provide { MyApp, hemo.Testing } { hemo.testing.get("/") }`.
 pub layer Testing = { std.Log.Null, std.sys.Clock.Fixed, Readiness.Always, Boot.Test, Edge }
 
 /// Sends `req` through the same routing, headers and error handling as a real server.
 /// Controllers run on the calling thread.
-pub fn call(req: http.TestReq) -> http.TestRes needs { http.Exchange } { http.call_exchange(req) }
+pub fn hemo.testing.call(req: http.TestReq) -> http.TestRes needs { http.Exchange } { http.call_exchange(req) }
 
-pub fn get(target: str) -> http.TestRes needs { http.Exchange } { call(http.TestReq.get(target)) }
+pub fn hemo.testing.get(target: str) -> http.TestRes needs { http.Exchange } { http.call_exchange(http.TestReq.get(target)) }
+pub fn hemo.testing.delete(target: str) -> http.TestRes needs { http.Exchange } { http.call_exchange(http.TestReq.delete(target)) }
 
 /// Sends `body` as JSON.
-pub fn post<T: std.Json>(target: str, body: T) -> http.TestRes needs { http.Exchange } {
-    call(http.TestReq.post(target).header("Content-Type", "application/json").body_text(std.json.encode(body)))
+pub fn hemo.testing.post<T: std.Json>(target: str, body: T) -> http.TestRes needs { http.Exchange } { send_json(http.TestReq.post(target), body) }
+pub fn hemo.testing.put<T: std.Json>(target: str, body: T) -> http.TestRes needs { http.Exchange } { send_json(http.TestReq.put(target), body) }
+
+priv fn send_json<T: std.Json>(move req: http.TestReq, body: T) -> http.TestRes needs { http.Exchange } {
+    http.call_exchange(req.header("Content-Type", "application/json").body_text(std.json.encode(body)))
+}
+
+/// The real world, for tests that use a database.
+pub layer TestPlatform = { std.sys.Host, crypto.Unaudited, tls.Unaudited, std.Log.Null }
+
+/// `TEST_DATABASE_URL`, from the environment or `.env`.
+pub fn test_url() -> std.Redacted<str> needs { std.sys.Fs, std.sys.Env } fails { config.Error } { Settings.load()?.test_database_url }
+
+/// One test's own Postgres schema.
+priv struct TestSchema { priv name: str, priv url: std.Redacted<str>, priv pool: sql.pg.Pool }
+
+priv fn open_schema(url: std.Redacted<str>, migrations: [Migration]) -> TestSchema
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, crypto.Crypto, tls.Tls }
+    fails { sql.Error, std.os.Errno }
+{
+    let name = "hemo_test_${std.text.fmt_hex_u64(random_u64()?, 16)}"
+    run_once(url.expose(), "CREATE SCHEMA $name")?
+    let pool = open_pool(url.expose(), "-c search_path=$name", 4)?
+    let migrated: Result<u64, sql.Error> = provide { sql.pg.Pooled(pool) } { try migrate(migrations) }
+    if migrated is .Err(e) {
+        pool.close()
+        run_once(url.expose(), "DROP SCHEMA $name CASCADE") ?? ()
+        fail e
+    }
+    TestSchema { name, url: std.Redacted.new(url.expose().to_owned()), pool }
+}
+
+priv fn close_schema(move s: TestSchema) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, crypto.Crypto, tls.Tls } {
+    let TestSchema { name, url, pool } = move s
+    pool.close()
+    run_once(url.expose(), "DROP SCHEMA $name CASCADE") ?? ()
+}
+
+/// Runs `script` on a connection of its own.
+priv fn run_once(url: str, script: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, crypto.Crypto, tls.Tls } fails { sql.Error } {
+    let pool = open_pool(url, "", 1)?
+    defer pool.close()
+    provide { sql.pg.Pooled(pool) } { sql.exec_script(script)? }
+}
+
+/// A real, empty, migrated database for one test, in a schema of its own.
+/// Tests can run at the same time, and may commit. Read `url` from `hemo.test_url()` first.
+pub layer TestDatabase(url: std.Redacted<str>, migrations: Vec<Migration>): Database
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, crypto.Crypto, tls.Tls }
+    fails { sql.Error, std.os.Errno }
+{
+    let schema: TestSchema = open_schema(url, migrations)?
+    defer close_schema(move schema)
+
+    fn run(tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val], stmt_id: u64) -> sql.BatchOut fails { sql.Error } { provide { sql.pg.Pooled(schema.pool) } { sql.Db.run(tx, kind, s, params, stmt_id)? } }
+    fn run_batch(tx: sql.TxScope, ops: [sql.BatchOp]) -> Vec<sql.BatchOut> fails { sql.Error } { provide { sql.pg.Pooled(schema.pool) } { sql.Db.run_batch(tx, ops)? } }
+    fn exec_script(s: str) fails { sql.Error } { provide { sql.pg.Pooled(schema.pool) } { sql.Db.exec_script(s)? } }
+    fn begin(mode: sql.TxMode) -> u64 fails { sql.Error } { provide { sql.pg.Pooled(schema.pool) } { sql.Db.begin(mode)? } }
+    fn commit(tx_id: u64) fails { sql.Error } { provide { sql.pg.Pooled(schema.pool) } { sql.Db.commit(tx_id)? } }
+    fn rollback(tx_id: u64) fails { sql.Error } { provide { sql.pg.Pooled(schema.pool) } { sql.Db.rollback(tx_id)? } }
+    fn run_savepoint(tx_id: u64, op: sql.SavepointOp, seq: u64) fails { sql.Error } { provide { sql.pg.Pooled(schema.pool) } { sql.Db.run_savepoint(tx_id, op, seq)? } }
 }

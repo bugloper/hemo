@@ -1,0 +1,142 @@
+/// Reading and writing rows as typed structs. Everything here fails with `hemo.Error`, so a
+/// controller can use `?` directly.
+namespace hemo
+
+/// A query for rows of `T`. Nothing runs until `load`, `first`, `count` or `page`.
+pub struct Query<T> {
+    priv filters: Vec<sql.Query>,
+    priv orders: Vec<sql.Query>,
+    priv max: Option<u64>,
+    priv skip: u64,
+    priv of: Option<T>,
+}
+
+pub fn all<T: sql.Table + sql.Row>() -> Query<T> { Query<T> { filters: [], orders: [], max: .None, skip: 0, of: .None } }
+
+/// Keeps rows where `col` equals `v`. The compiler checks that their types match.
+pub fn Query.where<T: sql.Table + sql.Row, V: sql.Param>(move q: Query<T>, col: sql.Col<V>, v: V) -> Query<T> {
+    q.filters.push(sql"$col = $v")
+    q
+}
+
+/// Keeps rows that match any condition: `.filter(sql.ge(c.id, 10))`.
+pub fn Query.filter<T: sql.Table + sql.Row>(move q: Query<T>, move condition: sql.Query) -> Query<T> {
+    q.filters.push(move condition)
+    q
+}
+
+/// Sorts by `sql.asc(col)` or `sql.desc(col)`. Later calls break ties.
+pub fn Query.order<T: sql.Table + sql.Row>(move q: Query<T>, move by: sql.Query) -> Query<T> {
+    q.orders.push(move by)
+    q
+}
+
+pub fn Query.limit<T: sql.Table + sql.Row>(move q: Query<T>, n: u64) -> Query<T> { q.max = .Some(n); q }
+pub fn Query.offset<T: sql.Table + sql.Row>(move q: Query<T>, n: u64) -> Query<T> { q.skip = n; q }
+
+/// Every matching row. Set a `limit` unless the table is known to be small.
+pub fn Query.load<T: sql.Table + sql.Row>(q: Query<T>) -> Vec<T> needs { sql.Db } fails { Error } {
+    let filter = sql.where_all(q.filters)
+    let order = if q.orders.is_empty() { sql.frag("") } else { sql.order_by(q.orders) }
+    let limit = match q.max { .Some(n) => sql"LIMIT $n", .None => sql.frag("") }
+    let offset = if q.skip == 0 { sql.frag("") } else { sql"OFFSET ${q.skip}" }
+    sql"SELECT ${sql.Table.cols<T>()} FROM ${sql.Table.table<T>()} $filter $order $limit $offset".query_as<T>() catch { e => fail Error.from_sql(e) }
+}
+
+pub fn Query.first<T: sql.Table + sql.Row>(move q: Query<T>) -> Option<T> needs { sql.Db } fails { Error } {
+    q.max = .Some(1)
+    let rows = q.load()?
+    (try rows.pop()).ok()
+}
+
+/// Counts matching rows, ignoring `limit` and `offset`.
+pub fn Query.count<T: sql.Table + sql.Row>(q: Query<T>) -> u64 needs { sql.Db } fails { Error } {
+    let filter = sql.where_all(q.filters)
+    sql"SELECT count(*) FROM ${sql.Table.table<T>()} $filter".scalar<u64>() catch { e => fail Error.from_sql(e) }
+}
+
+@derive(std.Json)
+pub struct Page<T> { pub items: Vec<T>, pub page: u64, pub per_page: u64, pub total: u64 }
+
+priv const MAX_PER_PAGE: u64 = 100
+
+/// Page `number`, counting from 1, of at most 100 rows. Ties are broken by primary key, so no row
+/// is repeated or missed between pages of unchanged data.
+pub fn Query.page<T: sql.Table + sql.Row>(move q: Query<T>, number: u64, per_page: u64 = 20) -> Page<T> needs { sql.Db } fails { Error } {
+    if number == 0 || number > 1_000_000 || per_page == 0 || per_page > MAX_PER_PAGE { fail .BadRequest }
+    let total = q.count()?
+    let items = q.order(sql.asc(sql.ident(sql.Table.pk_column<T>()))).limit(per_page).offset((number - 1) * per_page).load()?
+    Page { items, page: number, per_page, total }
+}
+
+/// The row with this primary key, or `404`.
+pub fn find<T: sql.Table + sql.Row, K: sql.Param>(id: K) -> T needs { sql.Db } fails { Error } {
+    sql"SELECT ${sql.Table.cols<T>()} FROM ${sql.Table.table<T>()} WHERE ${key<T>()} = $id".query_one<T>() catch { e => fail Error.from_sql(e) }
+}
+
+priv fn key<T: sql.Table>() -> sql.Query { sql.ident(sql.Table.pk_column<T>()) }
+
+priv struct Assigned { priv names: Vec<sql.Query>, priv values: Vec<sql.Query> }
+
+/// The column names and values of an input struct. Both follow its field order.
+priv fn assigned<I: sql.Row + sql.Params>(input: I) -> Assigned fails { Error } {
+    let values = sql.Params.encode_params(input) catch { e => fail Error.from_sql(e) }
+    Assigned { names: [sql.ident(n) for n in sql.Row.columns<I>()], values: [sql.bind(v) for v in values] }
+}
+
+/// Inserts a row from an input struct whose fields are named after columns, and returns the whole
+/// row, including anything the database filled in.
+pub fn create<T: sql.Table + sql.Row, I: sql.Row + sql.Params>(input: I) -> T needs { sql.Db } fails { Error } {
+    let a = assigned(input)?
+    let names = sql.join_queries(a.names, ", ")
+    let values = sql.join_queries(a.values, ", ")
+    sql"INSERT INTO ${sql.Table.table<T>()} ($names) VALUES ($values) RETURNING ${sql.Table.cols<T>()}".returning_one<T>() catch { e => fail Error.from_sql(e) }
+}
+
+/// `SET` clauses for `input`. Also sets `updated_at` when the table has that column.
+priv fn changes<T: sql.Table, I: sql.Row + sql.Params>(input: I) -> Vec<sql.Query> fails { Error } {
+    let a = assigned(input)?
+    let sets: Vec<sql.Query> = []
+    for i in 0..a.names.len() { sets.push(sql"${a.names[i]} = ${a.values[i]}") }
+    if has_column<T>("updated_at") { sets.push(sql.frag("updated_at = now()")) }
+    sets
+}
+
+priv fn has_column<T: sql.Table>(name: str) -> bool {
+    for c in sql.Table.column_defs<T>() { if c.name == name { return true } }
+    false
+}
+
+/// Overwrites the input's columns and returns the row, or `404`.
+pub fn update<T: sql.Table + sql.Row, K: sql.Param, I: sql.Row + sql.Params>(id: K, input: I) -> T needs { sql.Db } fails { Error } {
+    let sets = sql.join_queries(changes<T, I>(input)?, ", ")
+    sql"UPDATE ${sql.Table.table<T>()} SET $sets WHERE ${key<T>()} = $id RETURNING ${sql.Table.cols<T>()}".returning_one<T>() catch { e => fail Error.from_sql(e) }
+}
+
+/// Like `update`, but fails with `409` if the row changed since it was read at `version`. The
+/// table needs a `lock_version` integer column.
+pub fn update_locked<T: sql.Table + sql.Row, K: sql.Param, I: sql.Row + sql.Params>(id: K, version: i64, input: I) -> T needs { sql.Db } fails { Error } {
+    let sets = changes<T, I>(input)?
+    sets.push(sql.frag("lock_version = lock_version + 1"))
+    let set = sql.join_queries(sets, ", ")
+    let row = sql"UPDATE ${sql.Table.table<T>()} SET $set WHERE ${key<T>()} = $id AND lock_version = $version RETURNING ${sql.Table.cols<T>()}".returning_opt<T>() catch { e => fail Error.from_sql(e) }
+    match move row {
+        .Some(r) => r,
+        .None => {
+            let _ = find<T, K>(id)?
+            fail .Conflict
+        }
+    }
+}
+
+/// Deletes a row, or `404`.
+pub fn delete<T: sql.Table, K: sql.Param>(id: K) needs { sql.Db } fails { Error } {
+    let n = sql"DELETE FROM ${sql.Table.table<T>()} WHERE ${key<T>()} = $id".exec() catch { e => fail Error.from_sql(e) }
+    if n == 0 { fail .NotFound }
+}
+
+/// Loads the children of many parents in one query, grouped by parent id. `parent` is the foreign
+/// key column, and `parent_of` reads it from a row.
+pub fn preload<T: sql.Table + sql.Row>(parent: sql.Col<i64>, ids: [i64], parent_of: (T) -> i64 from { parent_of }) -> Map<i64, Vec<T>> needs { sql.Db } fails { Error } {
+    sql.load_many<T, i64>(sql.Table.table_name<T>(), parent.name(), ids, parent_of) catch { e => fail Error.from_sql(e) }
+}

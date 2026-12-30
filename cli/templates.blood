@@ -5,9 +5,11 @@ priv const PACKAGE: str = r#"Package {
     name: "NAME"
     version: "0.1.0"
     entry: "NAME.main"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     deps: [
         Dep { name: "hemo", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
     ]
 }
 "#
@@ -17,7 +19,6 @@ priv const WORKSPACE: str = r#"Workspace {
     toolchain: "0.0.28"
     grants: [
         Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }
-        Grant { via: ["http", "tls"], source: .Blood, caps: [.Fs] }
         Grant { via: ["http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
     ]
 }
@@ -26,7 +27,12 @@ priv const WORKSPACE: str = r#"Workspace {
 priv const MAIN: str = r#"namespace NAME
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, Application } { hemo.main(Routes.Http.contract()) }
+    provide { std.sys.Host } {
+        let settings = hemo.Settings.load() catch { e => return hemo.boot_failed("$e") }
+        provide { hemo.Platform, hemo.Logs(settings), hemo.Database.Live(settings), Application } {
+            hemo.main(settings, Routes.Http.contract(), migrations())
+        }
+    }
 }
 "#
 
@@ -49,7 +55,7 @@ pub layer Routes.Live: Routes needs {
     // hemo:handle
 }
 
-pub layer Application: hemo.App {
+pub layer Application: hemo.App needs { hemo.Database } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         let _ = http.ApiTable.register<Routes.Http.Routes>(mut b, 0)?
     }
@@ -59,6 +65,7 @@ pub layer Application: hemo.App {
     fn handle(context: hemo.Context, mut req: http.Request) -> http.Response {
         provide {
             hemo.Current.Of(context),
+            hemo.Db,
             Home.Live,
             // hemo:provide
             Routes.Live,
@@ -87,15 +94,15 @@ pub layer Home.Live: Home {
 priv const HOME_TESTS: str = r#"namespace NAME
 
 test "the home page welcomes visitors" {
-    provide { Application, hemo.Testing } {
-        let r = hemo.get("/")
+    provide { hemo.Database.None, Application, hemo.Testing } {
+        let r = hemo.testing.get("/")
         assert r.status == 200
         assert r.json<Welcome>()?.message == "Welcome to NAME"
     }
 }
 
 test "every route is safe to serve" {
-    provide { Application } { hemo.check_routes()? }
+    provide { hemo.Database.None, Application } { hemo.check_routes()? }
 }
 "#
 
@@ -122,10 +129,10 @@ pub layer Thing.Live: Thing {
 priv const CONTROLLER_TESTS: str = r#"namespace NAME
 
 test "thing: index and show" {
-    provide { Application, hemo.Testing } {
-        assert hemo.get("/thing").body_text()? == "Thing.index"
-        assert hemo.get("/thing/7").body_text()? == "Thing.show 7"
-        assert hemo.get("/thing/0").status == 404
+    provide { hemo.Database.None, Application, hemo.Testing } {
+        assert hemo.testing.get("/thing").body_text()? == "Thing.index"
+        assert hemo.testing.get("/thing/7").body_text()? == "Thing.show 7"
+        assert hemo.testing.get("/thing/0").status == 404
     }
 }
 "#
@@ -138,6 +145,13 @@ HEMO_WORKERS=8
 HEMO_MAX_IN_FLIGHT=256
 HEMO_MAX_BODY=1048576
 HEMO_DRAIN_MS=10000
+
+# Replace `postgres` with your Postgres user, and add `:password` after it if it has one.
+DATABASE_URL=postgres://postgres@127.0.0.1:5432/NAME_development?sslmode=disable
+# Tests create and drop schemas in this one.
+TEST_DATABASE_URL=postgres://postgres@127.0.0.1:5432/NAME_test?sslmode=disable
+HEMO_DB_POOL=8
+HEMO_DB_TIMEOUT_MS=5000
 "#
 
 priv const GITIGNORE: str = ".blood/\n.env\n/bin/\n"
@@ -145,12 +159,136 @@ priv const GITIGNORE: str = ".blood/\n.env\n/bin/\n"
 priv const README: str = r#"# NAME
 
 ```sh
-hemo server                       # http://127.0.0.1:3000
+cp .env.example .env              # then set the database URLs
+hemo db create
+hemo generate scaffold Post title:str body:str?
+hemo db migrate
 hemo test
-hemo routes
-hemo generate controller Posts
+hemo server                       # http://127.0.0.1:3000/posts
 ```
 
-`app/app.blood` shows how requests flow. Controllers live in `app/controllers/`.
-Health checks: `/up` (running) and `/ready` (accepting traffic).
+- `app/app.blood`: how requests flow.
+- `app/controllers/`, `app/models/`: your code, with tests beside it.
+- `db/migrations.blood`: every schema change, oldest first.
+- `/up` (running) and `/ready` (accepting traffic): health checks.
+"#
+
+priv const MIGRATIONS: str = r#"namespace NAME
+
+/// Every schema change, oldest first. `hemo generate` adds lines above the marker.
+pub fn migrations() -> Vec<hemo.Migration> {
+    [
+        // hemo:migration
+    ]
+}
+"#
+
+priv const MIGRATION: str = r#"namespace NAME
+
+pub fn FUNCTION() -> hemo.Migration {
+    hemo.Migration {
+        version: VERSION,
+        name: "TITLE",
+        up: """
+            UP
+            """,
+        down: """
+            DOWN
+            """,
+    }
+}
+"#
+
+priv const MODEL: str = r#"namespace NAME
+
+@derive(sql.Table, std.Json, Show)
+@sql.Table(name: "TABLE")
+pub struct Thing {
+    pub id: i64,
+FIELDS    @sql.Table(sql_type: "TIMESTAMPTZ") pub created_at: hemo.Time,
+    @sql.Table(sql_type: "TIMESTAMPTZ") pub updated_at: hemo.Time,
+}
+
+/// What a client may set. Leave out anything they must not.
+@derive(std.Json, sql.Row, sql.Params)
+pub struct ThingInput {
+FIELDS}
+
+impl hemo.Validate for ThingInput {
+    fn validate(INPUT: Self, mut ERRORS: hemo.Errors) {RULES}
+}
+"#
+
+priv const RESOURCE: str = r#"namespace NAME
+
+@derive(http.Api)
+pub service Things {
+    @http.get(path: "/", body_plan: .Worker)
+    fn index(page: Option<u64>) -> hemo.Page<Thing> fails { hemo.Error }
+
+    @http.get(path: "/{id}", body_plan: .Worker)
+    fn show(id: i64) -> Thing fails { hemo.Error }
+
+    @http.post(path: "/", status: 201, body_plan: .Worker)
+    @http.body(input)
+    fn create(input: ThingInput) -> Thing fails { hemo.Error, http.Answered }
+
+    @http.put(path: "/{id}", body_plan: .Worker)
+    @http.body(input)
+    fn update(id: i64, input: ThingInput) -> Thing fails { hemo.Error, http.Answered }
+
+    @http.delete(path: "/{id}", status: 204, body_plan: .Worker)
+    fn delete(id: i64) fails { hemo.Error }
+}
+
+pub layer Things.Live: Things needs { sql.Db } {
+    fn index(page: Option<u64>) -> hemo.Page<Thing> fails { hemo.Error } {
+        hemo.all<Thing>().page(page ?? 1)?
+    }
+    fn show(id: i64) -> Thing fails { hemo.Error } { hemo.find<Thing, i64>(id)? }
+    fn create(input: ThingInput) -> Thing fails { hemo.Error, http.Answered } {
+        hemo.check(input)?
+        hemo.create<Thing, ThingInput>(input)?
+    }
+    fn update(id: i64, input: ThingInput) -> Thing fails { hemo.Error, http.Answered } {
+        hemo.check(input)?
+        hemo.update<Thing, i64, ThingInput>(id, input)?
+    }
+    fn delete(id: i64) fails { hemo.Error } { hemo.delete<Thing, i64>(id)? }
+}
+"#
+
+priv const RESOURCE_TESTS: str = r#"namespace NAME
+
+test "TABLE: create, read, update, delete" {
+    provide { hemo.TestPlatform } {
+        let url = hemo.test_url()?
+        provide { hemo.TestDatabase(url, migrations()), Application, hemo.Testing } {
+            let input = ThingInput { SAMPLE }
+            let made = hemo.testing.post("/TABLE", input)
+            assert made.status == 201
+            let id = made.json<Thing>()?.id
+
+            assert hemo.testing.get("/TABLE/$id").status == 200
+            assert hemo.testing.get("/TABLE").json<hemo.Page<Thing>>()?.total == 1
+            assert hemo.testing.put("/TABLE/$id", input).status == 200
+            assert hemo.testing.delete("/TABLE/$id").status == 204
+            assert hemo.testing.get("/TABLE/$id").status == 404
+        }
+    }
+}
+"#
+
+priv const CHILD_TESTS: str = r#"namespace NAME
+
+test "TABLE: reading, and refusing a parent that doesn't exist" {
+    provide { hemo.TestPlatform } {
+        let url = hemo.test_url()?
+        provide { hemo.TestDatabase(url, migrations()), Application, hemo.Testing } {
+            assert hemo.testing.get("/TABLE").json<hemo.Page<Thing>>()?.total == 0
+            assert hemo.testing.get("/TABLE/1").status == 404
+            assert hemo.testing.post("/TABLE", ThingInput { SAMPLE }).status == 409
+        }
+    }
+}
 "#

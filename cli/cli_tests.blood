@@ -31,8 +31,54 @@ test "a refused controller changes nothing" {
         std.sys.Fs.make_dir_all("app/controllers")?
         let before = APP.replace("NAME", "blog").replace("// hemo:provide\n", "\n")
         std.sys.write_text("app/app.blood", before)?
+        std.sys.Fs.make_dir_all("db")?
+        std.sys.write_text("db/migrations.blood", MIGRATIONS)?
         assert (try { new_controller("Posts")?; false } catch { Refused { why } => why.contains("hemo:provide"), _ => false })
         assert std.sys.Fs.read_text("app/app.blood")? == before
         assert !std.sys.Fs.exists("app/controllers/posts.blood")?
+    }
+}
+
+priv fn seed_app() needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("app")?
+    std.sys.Fs.make_dir_all("db")?
+    std.sys.write_text("app/app.blood", APP.replace("NAME", "blog"))?
+    std.sys.write_text("db/migrations.blood", MIGRATIONS.replace("NAME", "blog"))?
+}
+
+test "fields" {
+    let fields = parse_fields(["title:str", "note:str?", "post:references"])?
+    assert [f.name.clone() for f in fields] == ["title", "note", "post_id"]
+    assert fields[1].blood_type() == "Option<str>" && fields[1].sql_type() == "TEXT"
+    assert fields[2].sql_type() == "BIGINT NOT NULL REFERENCES \"posts\" (id)"
+    for bad in ["title", "title:text", "id:i64", "type:str", "a\"b:str", "Title:str", ":str", "x:?"] {
+        assert (try parse_fields([bad.clone()])) is .Err(_)
+    }
+    assert (try parse_fields(["a:str", "a:i64"])) is .Err(_)
+    assert (try parse_fields([])) is .Err(_)
+    assert plural("post") == "posts" && plural("story") == "stories" && plural("day") == "days" && plural("box") == "boxes"
+}
+
+test "migrations made in the same second keep their order" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        seed_app()?
+        let first = new_model("Post", ["title:str"])?
+        let second = new_migration("AddIndex")?
+        assert first[0] < second[0]
+        let list = std.sys.Fs.read_text("db/migrations.blood")?
+        assert (list.find("_create_posts(),") ?? 999) < (list.find("_add_index(),") ?? 0)
+    }
+}
+
+test "a scaffold is mounted, and a repeated one changes nothing" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        seed_app()?
+        let _ = new_scaffold("BlogPost", ["title:str"])?
+        let app = std.sys.Fs.read_text("app/app.blood")?
+        assert app.contains("@http.mount(path: \"/blog_posts\")") && app.contains("BlogPosts.Live,")
+        let migrations = std.sys.Fs.read_text("db/migrations.blood")?
+        assert (try { new_scaffold("BlogPost", ["title:str"])?; false } catch { Refused { .. } => true, _ => false })
+        assert std.sys.Fs.read_text("app/app.blood")? == app
+        assert std.sys.Fs.read_text("db/migrations.blood")? == migrations
     }
 }

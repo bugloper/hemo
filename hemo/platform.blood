@@ -1,0 +1,21 @@
+/// The real world, for `main`.
+namespace hemo
+
+/// Threads, TLS and cryptography. Provide `std.sys.Host` before it and `hemo.Logs` after it.
+pub layer Platform = { std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited }
+
+/// Logs to stderr at `Info` and above: JSON lines when `HEMO_ENV` is `production`, else text.
+pub layer Logs(settings: Settings): std.Log needs { std.sys.Stdio, std.sys.Clock } {
+    let config: log.Stderr.Config = log_config(settings)
+
+    fn enabled(level: std.log.Level, _target: str) -> bool { level.severity() >= std.log.Level.Info.severity() }
+    fn emit(level: std.log.Level, target: str, ctx: Option<std.log.SpanContext>, msg: str, fields: [std.log.Field]) {
+        provide { std.Log.Null, log.Stderr(config) } { std.Log.emit(level, target, ctx, msg, fields) }
+    }
+    fn begin_span(_level: std.log.Level, _target: str, _parent: Option<std.log.SpanContext>, _name: str, _fields: [std.log.Field]) -> Option<std.log.SpanOpen> { .None }
+    fn end_span(move open: std.log.SpanOpen, _status: std.log.SpanStatus, _fields: [std.log.Field]) { let _ = open.into_parts() }
+}
+
+priv fn log_config(settings: Settings) -> log.Stderr.Config {
+    log.Stderr.Config { format: if settings.env is .Production { .Json } else { .Text } }
+}
