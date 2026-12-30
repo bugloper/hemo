@@ -13,6 +13,8 @@ Phases 1 and 2 are built and passed their exit tests on macOS arm64. There is no
 
 The example app comes before jobs and mail, so real use can correct the core API while it is still cheap to change.
 
+Infrastructure and deployment are a separate, unapproved proposal: [docs/INFRASTRUCTURE.md](docs/INFRASTRUCTURE.md).
+
 ## Capability status
 
 "Tested" means an automated test. "Checked live" means a running server was exercised by hand; nothing repeats that check yet.
