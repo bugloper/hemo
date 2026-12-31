@@ -34,6 +34,7 @@ usage: hemo <command>
   secrets set ENV NAME [--backup]
                               set a secret; restart to use it (--backup: only backups see it)
   secrets list ENV            show the names of secrets
+  audit ENV [--markdown]      check the server's security, without changing anything
   backup run|check ENV        back up now, or prove that the last backup restores
   version                     print the version
 
@@ -114,6 +115,7 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs,
                 if !is_plain(args[3], "_") { fail Refused { why: "`${args[3]}` can't be a secret's name" } }
                 on_server(args[2], ["secret-set", if args.len() == 5 { "backup" } else { "app" }, args[3].clone()], std.sys.Stdio.is_tty(0))?
             }
+            "audit" if args.len() == 2 || (args.len() == 3 && args[2] == "--markdown") => audit(args[1], args.len() == 3)?,
             "backup" if args.len() == 3 && args[1] == "run" => on_server(args[2], ["backup"])?,
             "backup" if args.len() == 3 && args[1] == "check" => on_server(args[2], ["backup-check"])?,
             "version" | "--version" | "-V" => { std.sys.Stdio.write_out("hemo $VERSION\n")?; 0 }

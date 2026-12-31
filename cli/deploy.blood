@@ -29,9 +29,12 @@ pub struct Target {
     pub network: str = "",
     @config.Config(key: "shared.sites")
     pub sites: str = "",
+    /// Ids of `hemo audit` checks that may fail, separated by commas.
+    @config.Config(key: "audit.accept")
+    pub accept: str = "",
 }
 
-priv const TARGET_KEYS: [str; 10] = ["app", "server.host", "server.ssh_port", "web.domain", "backup.destination", "backup.keep_days", "shared.user", "shared.caddy", "shared.network", "shared.sites"]
+priv const TARGET_KEYS: [str; 11] = ["app", "server.host", "server.ssh_port", "web.domain", "backup.destination", "backup.keep_days", "shared.user", "shared.caddy", "shared.network", "shared.sites", "audit.accept"]
 
 /// Whether `text` starts with a letter or digit and has only those and `extra` characters. These
 /// values reach other programs, so nothing that could mean something to a shell gets through.

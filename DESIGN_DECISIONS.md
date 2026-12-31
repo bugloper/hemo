@@ -83,3 +83,9 @@ Made while adding export and profiling:
 54. **Failed requests go to Sentry in its own event format.** Sentry groups those into issues, and hemo sends its own grouping so both sides agree.
 55. **Exported data is dropped, never queued without limit,** when the other side is down. The app matters more.
 56. **`hemo profile` uses the system's profiler,** `sample` on macOS and `perf` on Linux. `blood profile` starts the program itself, more than once, which doesn't suit a server.
+
+Made while adding the security audit:
+
+57. **The audit judges facts, and only reads.** One script prints facts, and tested Blood code decides. The script is sent over SSH and never saved on the server.
+58. **What can't be read is unknown, and fails the audit.** Silence must not look like safety.
+59. **Accepted failures stay in the report.** Hiding them would make the next reader think they passed.

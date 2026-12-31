@@ -103,6 +103,21 @@ grep -q "^$written rows in posts" ../backup.log || fail "the backup is incomplet
 serving=$(sed -n "s/^serving *//p" ../status.log)
 sudo sh -c "grep -qszx 'HEMO_RELEASE=$serving' /proc/[0-9]*/environ" || fail "the app doesn't know its release"
 
+# The machine CI lends out isn't a tidy server, so only what hemo looks after must pass.
+"$hemo" audit production > ../audit.log || true
+cat ../audit.log
+expect="ssh.passwords ssh.keyboard ssh.root firewall database.private app.running app.sandbox app.programs app.tool secrets.file secrets.folder
+    dashboard.password database.role database.trust web.running web.redirect backups.timer backups.recent backups.folder"
+[ -z "$shared" ] || expect="database.private app.private app.running app.sandbox app.programs app.tool secrets.file secrets.folder
+    dashboard.password database.role database.trust web.running web.redirect backups.timer backups.recent backups.folder"
+passed=$(sed -n '/^Passed:/,/^Not checked:/p' ../audit.log)
+for id in $expect; do [[ $passed == *"[$id]"* ]] || fail "the audit doesn't pass $id"; done
+sudo chmod 644 /etc/hemo/shop.env
+"$hemo" audit production > ../audit.log || true
+sudo chmod 600 /etc/hemo/shop.env
+passed=$(sed -n '/^Passed:/,/^Not checked:/p' ../audit.log)
+[[ $passed != *"[secrets.file]"* ]] || fail "the audit missed a readable secrets file"
+
 # Two releases later the upload is still there.
 site https://shop.localhost/uploads/1 | cmp - ../upload || fail "the uploaded file was lost"
 [ "$(neighbour)" = "$before" ] || fail "setup or a deploy changed something that isn't the app's"

@@ -306,6 +306,24 @@ The first run downloads Ansible and Zig into `~/.hemo/tools`, about 520 MB. x64 
 
 Whoever has an SSH key for the `hemo` user has full control of the server. A basic setup like this doesn't make a server secure, and Blood's own documentation says not to use it in production yet.
 
+### Checking a server's security
+
+```sh
+hemo audit production                          # exits with 1 if anything needs attention
+hemo audit production --markdown > audit.md    # the same, as a report
+```
+
+It checks about 40 things: logins, updates, the firewall, open ports, the app's sandbox, who can read secrets and backups, database rights, HTTPS, and backup age. It reads from the server and looks at it from your computer, and changes nothing. What it can't read is reported as unknown, never as passed. The end of the report lists what it doesn't check, such as your app's own code. **Passing doesn't make a server secure.**
+
+If a check doesn't fit your server, accept it in `infra/production.toml`. It stays in the report:
+
+```toml
+[audit]
+accept = "updates.restart, ssh.match"
+```
+
+`hemo setup production --check` shows which of hemo's own settings somebody has changed.
+
 ### Beside other sites
 
 If a server already serves sites from Docker behind one Caddy container, hemo can add an app without taking the server over. Add this to `infra/production.toml` before `hemo setup`:

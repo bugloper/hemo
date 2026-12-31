@@ -1,0 +1,190 @@
+/// `hemo audit`: judges facts that `deploy/audit-server.sh` reads on the server and
+/// `scripts/audit-outside.sh` sees from here. Nothing in this file changes a server.
+namespace hemo_cli
+
+@derive(std.Eq)
+priv enum Verdict { Pass, Fail, Unknown, Accepted }
+
+priv struct Finding { priv id: str, priv title: str, priv verdict: Verdict, priv evidence: str, priv fix: str }
+
+priv fn parse_facts(text: str) -> Map<str, str> {
+    let facts: Map<str, str> = Map.new()
+    for line in text.lines() {
+        let at = line.find("=") catch { _ => continue }
+        let _ = facts.put(line[0..at].clone(), line[at + 1..line.len()].trim())
+    }
+    facts
+}
+
+priv struct Audit { priv facts: Map<str, str>, priv found: Vec<Finding> }
+
+/// Judges one fact. One that couldn't be read is unknown, whatever `good` would say.
+priv fn Audit.check(mut a: Audit, id: str, title: str, fact: str, good: str -> bool, fix: str) {
+    let value = a.facts.lookup(fact)
+    let verdict: Verdict = match value { .Some(v) => if good(v) { .Pass } else { .Fail }, .None => .Unknown }
+    a.found.push(Finding { id: id.clone(), title: title.clone(), verdict, evidence: "$fact = ${value ?? "could not be read"}", fix: fix.clone() })
+}
+
+/// Lists end with a dot, so that an empty one differs from one that couldn't be read.
+priv fn is_empty_list(v: str) -> bool { v == "." }
+priv fn is_yes(v: str) -> bool { v == "yes" }
+priv fn is_no(v: str) -> bool { v == "no" }
+priv fn is_active(v: str) -> bool { v == "active" || v == "running" }
+priv fn is_root_only(v: str) -> bool { v == "600 root" || v == "700 root" || v == "400 root" }
+
+priv const SETUP: str = "run `hemo setup` again"
+
+/// Every check for one server. `tool` is the SHA-256 of the release tool this hemo would install.
+priv fn judge(facts: Map<str, str>, shared: bool, tool: str) -> Vec<Finding> {
+    let a = Audit { facts: facts.clone(), found: [] }
+    let owner = "change it in /etc/ssh/sshd_config.d; keep a second session open while you do"
+
+    a.check("ssh.passwords", "SSH refuses passwords", "ssh_passwordauthentication", is_no, if shared { owner } else { SETUP })
+    a.check("ssh.keyboard", "SSH refuses keyboard logins", "ssh_kbdinteractiveauthentication", is_no, if shared { owner } else { SETUP })
+    if shared {
+        a.check("ssh.root", "Root can't log in with a password", "ssh_permitrootlogin", |v| v == "no" || v == "without-password" || v == "prohibit-password" || v == "forced-commands-only", owner)
+    } else {
+        a.check("ssh.root", "Root can't log in", "ssh_permitrootlogin", is_no, SETUP)
+    }
+    a.check("ssh.empty", "SSH refuses empty passwords", "ssh_permitemptypasswords", is_no, owner)
+    a.check("ssh.match", "No exceptions in the SSH settings that this audit can't judge", "ssh_match_blocks", |v| v == "0", "read the `Match` blocks in /etc/ssh/sshd_config yourself")
+    a.check("accounts.root", "Only root has root's powers by number", "root_accounts", |v| v == "root", "remove the other accounts with user id 0")
+    a.check("accounts.password", "No account works without a password", "no_password_needed", is_empty_list, "lock them with `passwd -l NAME`")
+
+    a.check("system.version", "The system is the one hemo is tested on", "system", |v| v == "24.04", "use Ubuntu 24.04")
+    a.check("updates.automatic", "Security updates install themselves", "automatic_updates", |v| v == "1", if shared { "install and turn on unattended-upgrades" } else { SETUP })
+    a.check("updates.timer", "The update timer runs", "update_timer", is_active, "systemctl enable --now apt-daily-upgrade.timer")
+    a.check("updates.waiting", "No security update is waiting", "security_updates", |v| v == "0", "unattended-upgrade, then restart if asked")
+    a.check("updates.lists", "The server looked for updates in the last 3 days", "lists_age_days", |v| (v.parse_u64() ?? 99) <= 3, "apt-get update, and see why it stopped")
+    a.check("updates.restart", "No update waits for a restart", "restart_needed", is_no, "restart the server when it suits you; everything starts again by itself")
+    a.check("clock", "The clock is synchronised", "clock_synced", |v| v == "NTP=yes NTPSynchronized=yes", "timedatectl set-ntp true")
+
+    a.check("firewall", "The firewall refuses what isn't allowed", "firewall", |v| v == "active deny" || v == "active reject", if shared { "turn on ufw, allowing SSH first; containers with published ports bypass it" } else { SETUP })
+    if !shared {
+        let ssh = a.facts.lookup("ssh_ports") ?? ""
+        a.check("ports.listening", "Only SSH and the web server listen to the outside", "open_ports", |v| only_expected(v, ssh), "stop the program, or make it listen on 127.0.0.1; now only the firewall protects it")
+        a.check("database.private", "Postgres listens on this server only", "database_listens", |v| only_loopback(v), "set listen_addresses = 'localhost' in postgresql.conf")
+    } else {
+        a.check("database.private", "The database's container opens no port", "database_ports", is_empty_list, "remove the container and run `hemo setup` again; its data is in a volume")
+        a.check("app.private", "The app's container opens no port", "app_ports", is_empty_list, "run `hemo restart`")
+        a.check("docker.socket", "No container can control Docker", "docker_socket", is_empty_list, "whoever breaks into that container controls the server; give it a filtered socket")
+    }
+    a.check("outside.ports", "From here, no private port answers", "reachable_ports", is_empty_list, "find the program with `ss -ltnp` on the server")
+
+    a.check("app.running", "The app runs", "app_runs", is_active, "see `hemo logs`")
+    if shared {
+        a.check("app.sandbox", "The app is locked in: no root, no extra powers, nothing to write to", "app_limits", |v| v == "user=65534:65534 readonly=true privileged=false drop=[ALL] security=[no-new-privileges]", "run `hemo restart`")
+    } else {
+        a.check("app.sandbox", "The app is locked in: own user, no extra powers, nothing to write to", "app_limits", |v| has_sandbox(v), SETUP)
+    }
+    a.check("app.programs", "Only root can change the app's program", "writable_programs", is_empty_list, "give the files back to root: chown root, chmod go-w")
+    a.check("app.tool", "The release tool is the one from this version of hemo", "release_tool", |v| v == tool, "run `hemo setup` again; if you didn't update hemo, find out who changed the file")
+    a.check("secrets.file", "Only root can read the secrets", "secrets_file", is_root_only, "chmod 600 and chown root the app's file in /etc/hemo")
+    a.check("secrets.folder", "Only root can open the secrets folder", "secrets_folder", is_root_only, "chmod 700 /etc/hemo")
+    a.check("dashboard.password", "The dashboard is closed, or its password is long", "observe_token_length", |v| v == "0" || (v.parse_u64() ?? 0) >= 20, "set a longer HEMO_OBSERVE_TOKEN with `hemo secrets set`")
+    a.check("dashboard.closed", "A stranger can't open /hemo", "dashboard", |v| v == "401" || v == "404", "check that HEMO_ENV is production")
+    a.check("metrics.closed", "A stranger can't read /metrics", "metrics", |v| v == "401" || v == "404", "check that HEMO_ENV is production")
+
+    a.check("database.role", "The app's database user has no special powers", "database_role", |v| v == "ordinary", "ALTER ROLE with NOSUPERUSER NOCREATEROLE NOREPLICATION NOBYPASSRLS")
+    a.check("database.trust", "No network login to Postgres skips the password", "database_trust", |v| v == "0", "replace `trust` with `scram-sha-256` in pg_hba.conf")
+
+    a.check("web.running", "The web server runs", "caddy_runs", is_active, "see its log")
+    a.check("web.https", "HTTPS works, with a certificate this computer trusts", "https", |v| v == "works", "check the domain's DNS, and the web server's log")
+    a.check("web.redirect", "HTTP sends people to HTTPS", "http", |v| v.starts_with("30") && v.contains(" https://"), "check the web server's settings")
+    a.check("web.hsts", "Browsers are told to use only HTTPS", "hsts", is_yes, "check that HEMO_ENV is production")
+    a.check("web.certificate", "The certificate lasts at least two more weeks", "certificate_lasts_two_weeks", is_yes, "renewal is failing; see the web server's log")
+
+    a.check("backups.timer", "Backups run every night", "backup_timer", is_active, SETUP)
+    a.check("backups.recent", "The last backup is less than 26 hours old", "backup_age_hours", |v| (v.parse_u64() ?? 999) < 26, "run `hemo backup run`, and see why the nightly one stopped")
+    a.check("backups.folder", "Only root can read the backups", "backups_folder", is_root_only, "chmod 700 /var/backups/hemo")
+    move a.found
+}
+
+priv fn only_expected(ports: str, ssh: str) -> bool {
+    for p in ports.split(" ") { if p != "." && p != "80" && p != "443" && !ssh.split(" ").contains(p) { return false } }
+    true
+}
+
+priv fn only_loopback(addresses: str) -> bool {
+    for a in addresses.split(" ") { if !a.starts_with("127.") && !a.starts_with("[::1]") { return false } }
+    true
+}
+
+priv fn has_sandbox(v: str) -> bool {
+    let words = v.split(" ")
+    for w in ["NoNewPrivileges=yes", "ProtectSystem=strict", "CapabilityBoundingSet=", "MemoryDenyWriteExecute=yes"] { if !words.contains(w) { return false } }
+    v.contains("User=") && !words.contains("User=") && !words.contains("User=root")
+}
+
+priv fn count(all: [Finding], what: Verdict) -> u64 {
+    let n: u64 = 0
+    for f in all { if f.verdict == what { n += 1 } }
+    n
+}
+
+/// Marks failures the owner has accepted. A made-up id is refused, so that a typo can't hide.
+priv fn accept(mut all: Vec<Finding>, ids: str) fails { Refused } {
+    for raw in ids.split(",") {
+        let id = raw.trim()
+        if id.is_empty() { continue }
+        let known = false
+        for i in 0..all.len() {
+            if all[i].id == id {
+                known = true
+                if all[i].verdict == .Fail { all[i].verdict = .Accepted }
+            }
+        }
+        if !known { fail Refused { why: "audit.accept names `$id`, which isn't a check" } }
+    }
+}
+
+priv const NOT_CHECKED: [str; 7] = [
+    "your app's own code, such as who may see which record",
+    "Blood, its libraries and hemo itself, which nobody has audited",
+    "who holds the SSH keys, and your accounts at the domain and server providers",
+    "whether backups restore: run `hemo backup check`",
+    "whether someone is already inside: an intruder with root can fake every answer here",
+    "outgoing connections, which nothing restricts",
+    "IPv6 from the outside, and ports other than the 16 it tried",
+]
+
+priv fn describe_audit(all: [Finding], t: Target, markdown: bool) -> str {
+    let out = if markdown { "# Security audit of ${t.domain}\n" } else { "Security audit of ${t.domain}\n" }
+    let parts: Vec<(Verdict, str)> = [(.Fail, "Needs fixing"), (.Unknown, "Unknown: the check couldn't run"), (.Accepted, "Failed, and accepted in infra/*.toml"), (.Pass, "Passed")]
+    for p in parts {
+        if count(all, p.0) == 0 { continue }
+        out.push(if markdown { "\n## ${p.1}\n\n" } else { "\n${p.1}:\n" })
+        for f in all {
+            if f.verdict != p.0 { continue }
+            out.push(if markdown { "- **${f.title}** (`${f.id}`)" } else { "  ${f.title}  [${f.id}]" })
+            if p.0 != .Pass { out.push(if markdown { ". Found: `${f.evidence}`" } else { "\n      found: ${f.evidence}" }) }
+            if p.0 == .Fail || p.0 == .Accepted { out.push(if markdown { ". Fix: ${f.fix}" } else { "\n      fix:   ${f.fix}" }) }
+            out.push("\n")
+        }
+    }
+    out.push(if markdown { "\n## Not checked\n\n" } else { "\nNot checked:\n" })
+    for n in NOT_CHECKED { out.push(if markdown { "- $n\n" } else { "  $n\n" }) }
+    if !t.caddy.is_empty() { out.push(if markdown { "- the other sites on this server\n" } else { "  the other sites on this server\n" }) }
+    out.push("\n${count(all, .Pass)} passed, ${count(all, .Fail)} need fixing, ${count(all, .Unknown)} unknown, ${count(all, .Accepted)} accepted. Passing doesn't make a server secure.\n")
+    out
+}
+
+/// Reads and judges. Returns 1 if anything needs fixing or couldn't be checked.
+pub fn audit(environment: str, markdown: bool) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Refused, std.sys.IoError, std.Malformed } {
+    let t = open_target(environment)?
+    let root = checkout()?
+    let shared = !t.caddy.is_empty()
+    // The script travels as input, so nothing is written on the server.
+    let argv: Vec<str> = ["sh", "-c", "input=$$1; shift; exec \"$$@\" < \"$$input\"", "sh", std.path.join(root, "deploy/audit-server.sh"), "ssh"]
+    for o in ssh_options() { argv.push(o.clone()) }
+    for a in ["-p", "${t.ssh_port}", "${t.user}@${t.host}", "sudo", "bash", "-s", t.app.clone(), if shared { "yes" } else { "no" }, if shared { t.caddy.clone() } else { "none" }] { argv.push(a.clone()) }
+    let inside = capture(argv)?
+    let outside = capture(["sh", std.path.join(root, "scripts/audit-outside.sh"), t.host.clone(), t.domain.clone(), "${t.ssh_port}"])?
+    let tool = std.text.to_hex(std.crypto.sha256(std.sys.Fs.read(std.path.join(root, "deploy/hemo-release"))?).to_vec())
+    let facts = parse_facts("$inside\n$outside")
+    if facts.lookup("finished") is .None { fail Refused { why: "the server's answer was cut short; nothing was changed" } }
+    let all = judge(facts, shared, tool)
+    accept(mut all, t.accept)?
+    std.sys.Stdio.write_out(describe_audit(all, t, markdown))?
+    if count(all, .Fail) + count(all, .Unknown) == 0 { 0 } else { 1 }
+}

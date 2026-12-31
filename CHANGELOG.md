@@ -32,4 +32,5 @@
 - **Fixed:** `smtp://` without TLS was allowed to a host such as `127.0.0.1.example.com`, which is not this machine.
 - TLS now runs on AWS-LC instead of Blood's own code. Apps need `tls.awslc` in their `package.blood`, and the two grants in `workspace.blood` must go.
 - **Changed:** `hemo.Identity.Session(hemo.session_token(...))` is now `hemo.Identity.Of(hemo.credentials(...))`. `hemo.SESSION_TABLES` gained two tables, so an app that already ran that migration must add `hemo_tokens` and `hemo_links` in a new one.
+- `hemo audit ENV` checks a server's security without changing it, and `--markdown` writes a report.
 - `hemo new`, `generate controller`, `server`, `routes` and `test`.
