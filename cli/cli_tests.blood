@@ -20,6 +20,7 @@ test "new writes an app and vendors the framework without its tests" {
         seed()?
         let _ = new_app("blog", "fw")?
         assert std.sys.Fs.read_text("blog/main.blood")?.contains("namespace blog\n")
+        assert std.sys.Fs.read_text("blog/.env.example")?.contains("\nOTEL_SERVICE_NAME=blog\n")
         assert std.sys.Fs.read_text("blog/vendor/hemo/package.blood")? == "framework manifest"
         assert !std.sys.Fs.exists("blog/vendor/hemo/hemo_tests.blood")?
         assert (try { new_app("blog", "fw")?; false } catch { Refused { .. } => true, _ => false })

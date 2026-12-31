@@ -34,3 +34,5 @@
 - **Changed:** `hemo.Identity.Session(hemo.session_token(...))` is now `hemo.Identity.Of(hemo.credentials(...))`. `hemo.SESSION_TABLES` gained two tables, so an app that already ran that migration must add `hemo_tokens` and `hemo_links` in a new one.
 - `hemo audit ENV` checks a server's security without changing it, and `--markdown` writes a report.
 - `hemo new`, `generate controller`, `server`, `routes` and `test`.
+- `hemo.transaction`, and an example app in `examples/tracker`.
+- **Fixed:** in a new app's `.env.example`, `OTEL_SERVICE_NAME` had the app's name in it, so Grafana didn't get the name. In an app you already have, correct that line in `.env`.

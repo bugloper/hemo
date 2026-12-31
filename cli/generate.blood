@@ -41,7 +41,7 @@ pub fn new_app(path: str, framework: str) -> Vec<str> needs { std.sys.Fs } fails
     }
     let written: Vec<str> = []
     for f in files {
-        write_new(std.path.join(path, f.0), f.1.replace("NAME", name))?
+        write_new(std.path.join(path, f.0), f.1.replace("NAME", name).replace("OTEL_SERVICE_$name=", "OTEL_SERVICE_NAME="))?
         written.push(f.0.clone())
     }
     for f in vendored { write_new(std.path.join(path, f.0), f.1)? }

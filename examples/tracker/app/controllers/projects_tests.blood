@@ -1,0 +1,60 @@
+namespace tracker
+
+/// Signs up, and verifies the address if asked. Returns the session cookie.
+fn person(name: str, verified: bool = true) -> str needs { http.Exchange, sql.Db } fails { sql.Error } {
+    let email = "$name@example.com"
+    let r = hemo.testing.post("/account", Credentials { email: email.clone(), password: "a long password" })
+    if verified { let _ = sql"UPDATE users SET verified_at = now() WHERE email = $email".exec()? }
+    cookie_of(r)
+}
+
+fn as_user(cookie: str, move req: http.TestReq) -> http.TestRes needs { http.Exchange } { hemo.testing.call(req.header("Cookie", cookie)) }
+fn get_as(cookie: str, path: str) -> http.TestRes needs { http.Exchange } { as_user(cookie, http.TestReq.get(path)) }
+fn delete_as(cookie: str, path: str) -> u16 needs { http.Exchange } { as_user(cookie, http.TestReq.delete(path)).status }
+fn post_as<T: std.Json>(cookie: str, path: str, body: T) -> http.TestRes needs { http.Exchange } {
+    as_user(cookie, http.TestReq.post(path).json(body))
+}
+fn put_as<T: std.Json>(cookie: str, path: str, body: T) -> http.TestRes needs { http.Exchange } {
+    as_user(cookie, http.TestReq.put(path).json(body))
+}
+fn task(title: str, status: str, assignee_id: Option<i64>) -> TaskInput { TaskInput { title: title.clone(), details: .None, status: status.clone(), assignee_id } }
+
+test "projects: only members get in, and only the owner changes them" {
+    provide { hemo.TestPlatform } {
+        let url = hemo.test_url()?
+        provide { hemo.TestDatabase(url, migrations()), hemo.Db, Application, hemo.Testing } {
+            let ada = person("ada")?
+            let bob = person("bob")?
+            let eve = person("eve", false)?
+            let input = ProjectInput { name: "Compiler", about: .None }
+            assert hemo.testing.post("/projects", input).status == 401
+            assert post_as(eve, "/projects", input).status == 403
+            assert post_as(ada, "/projects", ProjectInput { name: " ", about: .None }).status == 422
+            let id = post_as(ada, "/projects", input).json<Project>()?.id
+
+            assert get_as(bob, "/projects/$id").status == 404
+            assert get_as(bob, "/projects").json<Vec<Project>>()?.is_empty()
+            assert get_as(bob, "/projects/$id/tasks").status == 404
+            assert post_as(bob, "/projects/$id/tasks", task("x", "todo", .None)).status == 404
+
+            assert post_as(ada, "/projects/$id/members", Invitation { email: "nobody@example.com" }).status == 404
+            let bob_id = post_as(ada, "/projects/$id/members", Invitation { email: "Bob@example.com" }).json<Member>()?.user_id
+            assert post_as(ada, "/projects/$id/members", Invitation { email: "bob@example.com" }).status == 409
+            assert get_as(bob, "/projects/$id").status == 200
+            assert get_as(bob, "/projects/$id/members").json<Vec<Person>>()?.len() == 2
+            assert put_as(bob, "/projects/$id", input).status == 403
+            assert delete_as(bob, "/projects/$id") == 403
+            assert post_as(bob, "/projects/$id/members", Invitation { email: "eve@example.com" }).status == 403
+
+            let ada_id = get_as(ada, "/account").json<Profile>()?.id
+            assert delete_as(bob, "/projects/$id/members/$ada_id") == 403
+            assert delete_as(ada, "/projects/$id/members/$ada_id") == 409
+            let given = post_as(ada, "/projects/$id/tasks", task("Parse", "todo", .Some(bob_id))).json<Task>()?.id
+            assert delete_as(bob, "/projects/$id/members/$bob_id") == 204
+            assert get_as(bob, "/projects/$id").status == 404
+            assert get_as(ada, "/tasks/$given").json<Task>()?.assignee_id is .None
+            assert delete_as(ada, "/projects/$id") == 204
+            assert get_as(ada, "/projects/$id").status == 404
+        }
+    }
+}

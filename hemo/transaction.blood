@@ -1,0 +1,25 @@
+/// Several changes that all happen or none do.
+namespace hemo
+
+/// Runs `work` in a transaction. If it fails, everything it changed is undone, jobs it enqueued included.
+///
+///     hemo.transaction(|tx: u64| -> Post { provide { sql.InTx(tx) } { ... } })?
+///
+/// Only what is inside `provide { sql.InTx(tx) }` takes part. hemo can't write that line for you:
+/// a block uses the database of the place it was written, whatever the function it's passed to
+/// provides. Unlike `sql.tx`, a failure to start or commit is already a `hemo.Error`.
+@inline
+pub fn transaction<T>(work: |u64| -> T from { work } fails E) -> T needs { sql.Db } fails { Error, E } {
+    let id = begin_transaction()?
+    let committed = false
+    defer { if !committed { roll_back(id) } }
+    let out = work(id)?
+    commit_transaction(id)?
+    committed = true
+    out
+}
+
+// For `transaction` only. They are public because it is expanded inside the app.
+pub fn begin_transaction() -> u64 needs { sql.Db } fails { Error } { sql.Db.begin(.Deferred) catch { e => fail Error.from_sql(e) } }
+pub fn commit_transaction(id: u64) needs { sql.Db } fails { Error } { sql.Db.commit(id) catch { e => fail Error.from_sql(e) } }
+pub fn roll_back(id: u64) needs { sql.Db } { let _ = try sql.Db.rollback(id) }

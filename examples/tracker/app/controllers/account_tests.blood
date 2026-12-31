@@ -1,0 +1,134 @@
+namespace tracker
+
+fn cookie_of(r: http.TestRes) -> str {
+    let set: str = (r.header("Set-Cookie") ?? "").to_owned()
+    let end = set.find(";") ?? set.len()
+    set[0..end].clone()
+}
+
+fn ada(password: str) -> Credentials { Credentials { email: "ada@example.com", password: password.clone() } }
+
+fn account(cookie: str) -> u16 needs { http.Exchange } {
+    hemo.testing.call(http.TestReq.get("/account").header("Cookie", cookie)).status
+}
+
+test "account: sign up, log out, log in" {
+    provide { hemo.TestPlatform } {
+        let url = hemo.test_url()?
+        provide { hemo.TestDatabase(url, migrations()), Application, hemo.Testing } {
+            assert hemo.testing.post("/account", ada("short")).status == 422
+            let r = hemo.testing.post("/account", ada("a long password"))
+            assert r.status == 201 && !r.body_text()?.contains("argon2")
+            let cookie = cookie_of(r)
+            assert account(cookie) == 200
+            assert hemo.testing.call(http.TestReq.delete("/account/session").header("Cookie", cookie)).status == 204
+            assert account(cookie) == 401
+
+            assert hemo.testing.post("/account/session", ada("a wrong password")).status == 401
+            let shouted = Credentials { email: " ADA@Example.com", password: "a long password" }
+            assert account(cookie_of(hemo.testing.post("/account/session", shouted))) == 200
+            assert hemo.testing.post("/account", ada("another password")).status == 409
+        }
+    }
+}
+
+test "account: guessing is stopped, even with the right password" {
+    provide { hemo.TestPlatform } {
+        let url = hemo.test_url()?
+        provide { hemo.TestDatabase(url, migrations()), Application, hemo.Testing } {
+            let _ = hemo.testing.post("/account", ada("a long password"))
+            for _ in 0..10 { assert hemo.testing.post("/account/session", ada("a wrong password")).status == 401 }
+            assert hemo.testing.post("/account/session", ada("a long password")).status == 429
+        }
+    }
+}
+
+test "account: changing the password ends other sessions" {
+    provide { hemo.TestPlatform } {
+        let url = hemo.test_url()?
+        provide { hemo.TestDatabase(url, migrations()), Application, hemo.Testing } {
+            let old = cookie_of(hemo.testing.post("/account", ada("a long password")))
+            let other = cookie_of(hemo.testing.post("/account/session", ada("a long password")))
+            let body = std.json.encode(PasswordChange { current: "a long password", password: "a longer password" })
+            let r = hemo.testing.call(http.TestReq.put("/account/password").header("Cookie", old).header("Content-Type", "application/json").body_text(body))
+            assert r.status == 204
+            assert account(cookie_of(r)) == 200 && account(old) == 401 && account(other) == 401
+            assert hemo.testing.post("/account/session", ada("a long password")).status == 401
+        }
+    }
+}
+
+fn profile(cookie: str) -> str needs { http.Exchange } {
+    hemo.testing.call(http.TestReq.get("/account").header("Cookie", cookie)).body_text() ?? ""
+}
+
+fn reset_with(link: str, password: str) -> u16 needs { http.Exchange } {
+    hemo.testing.call(http.TestReq.post(link).header("Content-Type", "application/x-www-form-urlencoded").body_text("password=$password")).status
+}
+
+fn as_program(token: str, path: str) -> u16 needs { http.Exchange } {
+    hemo.testing.call(http.TestReq.get(path).header("Authorization", "Bearer $token")).status
+}
+
+/// The path of the link in the last email sent.
+fn last_link() -> str needs { hemo.Outbox } fails { std.NotFound } {
+    let mail = hemo.testing.sent_mail()
+    let text = mail[mail.len() - 1].text.clone()
+    let start = text.find("/account/")?
+    let rest: str = text[start..text.len()].clone()
+    rest[0..rest.find("\n")?].clone()
+}
+
+test "account: an address is verified by its link's button, once" {
+    provide { hemo.TestPlatform } {
+        let url = hemo.test_url()?
+        provide { hemo.TestDatabase(url, migrations()), Application, hemo.Testing } {
+            let cookie = cookie_of(hemo.testing.post("/account", ada("a long password")))
+            assert hemo.testing.run_jobs()? == 0
+            let link = last_link()?
+            assert hemo.testing.get(link).status == 200
+            assert profile(cookie).contains("\"verified\":false")
+            assert hemo.testing.call(http.TestReq.post(link)).status == 200
+            assert profile(cookie).contains("\"verified\":true")
+            assert hemo.testing.call(http.TestReq.post(link)).status == 404
+        }
+    }
+}
+
+test "account: a forgotten password is replaced through email, and every other way in is closed" {
+    provide { hemo.TestPlatform } {
+        let url = hemo.test_url()?
+        provide { hemo.TestDatabase(url, migrations()), Application, hemo.Testing } {
+            let cookie = cookie_of(hemo.testing.post("/account", ada("a long password")))
+            assert hemo.testing.post("/account/forgotten", EmailAddress { email: "nobody@example.com" }).status == 202
+            assert hemo.testing.post("/account/forgotten", EmailAddress { email: "Ada@example.com" }).status == 202
+            assert hemo.testing.run_jobs()? == 0
+            // One to verify, one to reset, none to the address without an account.
+            assert hemo.testing.sent_mail().len() == 2
+            let link = last_link()?
+            assert hemo.testing.get(link).status == 200
+            assert reset_with(link, "short") == 422
+            assert reset_with(link, "another+long+password") == 200
+            assert reset_with(link, "a+third+long+password") == 404
+            assert account(cookie) == 401
+            assert hemo.testing.post("/account/session", ada("a long password")).status == 401
+            assert hemo.testing.post("/account/session", ada("another long password")).status == 200
+        }
+    }
+}
+
+test "account: an API token works until it is deleted, and can't manage the account" {
+    provide { hemo.TestPlatform } {
+        let url = hemo.test_url()?
+        provide { hemo.TestDatabase(url, migrations()), Application, hemo.Testing } {
+            let cookie = cookie_of(hemo.testing.post("/account", ada("a long password")))
+            let body = std.json.encode(NewToken { name: "report", can_write: true, days: 30 })
+            let made = hemo.testing.call(http.TestReq.post("/account/tokens").header("Cookie", cookie).header("Content-Type", "application/json").body_text(body))
+            assert made.status == 201
+            let token = std.json.decode<TokenOnce>(made.body_text()?)?.token
+            assert as_program(token, "/account") == 200 && as_program(token, "/account/tokens") == 403
+            assert hemo.testing.call(http.TestReq.delete("/account/tokens/1").header("Cookie", cookie)).status == 204
+            assert as_program(token, "/account") == 401
+        }
+    }
+}

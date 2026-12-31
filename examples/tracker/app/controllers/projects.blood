@@ -1,0 +1,117 @@
+namespace tracker
+
+@derive(http.Api)
+pub service Projects {
+    /// The signed-in user's projects.
+    @http.get(path: "/", body_plan: .Worker)
+    fn index() -> Vec<Project> fails { hemo.Error }
+    @http.get(path: "/{id}", body_plan: .Worker)
+    fn show(id: i64) -> Project fails { hemo.Error }
+    @http.post(path: "/", status: 201, body_plan: .Worker)
+    @http.body(input)
+    fn create(input: ProjectInput) -> Project fails { hemo.Error, http.Answered }
+    @http.put(path: "/{id}", body_plan: .Worker)
+    @http.body(input)
+    fn update(id: i64, input: ProjectInput) -> Project fails { hemo.Error, http.Answered }
+    @http.delete(path: "/{id}", status: 204, body_plan: .Worker)
+    fn delete(id: i64) fails { hemo.Error }
+
+    @http.get(path: "/{id}/members", body_plan: .Worker)
+    fn members(id: i64) -> Vec<Person> fails { hemo.Error }
+    @http.post(path: "/{id}/members", status: 201, body_plan: .Worker)
+    @http.body(input)
+    fn invite(id: i64, input: Invitation) -> Member fails { hemo.Error }
+    @http.delete(path: "/{id}/members/{user_id}", status: 204, body_plan: .Worker)
+    fn remove(id: i64, user_id: i64) fails { hemo.Error }
+
+    @http.get(path: "/{id}/tasks", body_plan: .Worker)
+    fn tasks(id: i64, status: Option<str>, page: Option<u64>) -> hemo.Page<Task> fails { hemo.Error }
+    @http.post(path: "/{id}/tasks", status: 201, body_plan: .Worker)
+    @http.body(input)
+    fn add_task(id: i64, input: TaskInput) -> Task fails { hemo.Error, http.Answered }
+}
+
+pub layer Projects.Live: Projects needs { sql.Db, hemo.Identity } {
+    fn index() -> Vec<Project> fails { hemo.Error } {
+        let me = hemo.require_user()?
+        hemo.all<Project>().filter(sql"id IN (SELECT project_id FROM members WHERE user_id = $me)").order(sql.desc(Project.c().id)).load()?
+    }
+    fn show(id: i64) -> Project fails { hemo.Error } {
+        let _ = membership(id)?
+        hemo.find<Project, i64>(id)?
+    }
+    fn create(input: ProjectInput) -> Project fails { hemo.Error, http.Answered } {
+        let me = require_verified()?.id
+        hemo.check(input)?
+        hemo.transaction(|tx: u64| -> Project {
+            provide { sql.InTx(tx) } {
+                let project = hemo.create<Project, ProjectInput>(input)?
+                let _ = hemo.create<Member, NewMember>(NewMember { project_id: project.id, user_id: me, role: "owner" })?
+                project
+            }
+        })?
+    }
+    fn update(id: i64, input: ProjectInput) -> Project fails { hemo.Error, http.Answered } {
+        ownership(id)?
+        hemo.check(input)?
+        hemo.update<Project, i64, ProjectInput>(id, input)?
+    }
+    fn delete(id: i64) fails { hemo.Error } {
+        ownership(id)?
+        hemo.transaction(|tx: u64| -> () {
+            provide { sql.InTx(tx) } {
+                delete_files(hemo.all<Attachment>().filter(sql"task_id IN (SELECT id FROM tasks WHERE project_id = $id)").load()?)?
+                hemo.delete<Project, i64>(id)?
+            }
+        })?
+    }
+
+    fn members(id: i64) -> Vec<Person> fails { hemo.Error } {
+        let _ = membership(id)?
+        sql"SELECT m.user_id, u.email, m.role FROM members m JOIN users u ON u.id = m.user_id WHERE m.project_id = $id ORDER BY m.id".query_as<Person>() catch { e => fail hemo.Error.from_sql(e) }
+    }
+    fn invite(id: i64, input: Invitation) -> Member fails { hemo.Error } {
+        ownership(id)?
+        let .Some(user) = user_by_email(input.email)? else { fail .NotFound }
+        hemo.create<Member, NewMember>(NewMember { project_id: id, user_id: user.id, role: "member" })?
+    }
+    /// Owners remove members, and anyone can leave. The owner can't, so a project always has one.
+    fn remove(id: i64, user_id: i64) fails { hemo.Error } {
+        let me = membership(id)?
+        hemo.authorize(me.role == "owner" || me.user_id == user_id)?
+        let c = Member.c()
+        let .Some(gone) = hemo.all<Member>().where(c.project_id, id).where(c.user_id, user_id).first()? else { fail .NotFound }
+        if gone.role == "owner" { fail .Conflict }
+        hemo.transaction(|tx: u64| -> () {
+            provide { sql.InTx(tx) } {
+                let _ = sql"UPDATE tasks SET assignee_id = NULL WHERE project_id = $id AND assignee_id = $user_id".exec() catch { e => fail hemo.Error.from_sql(e) }
+                hemo.delete<Member, i64>(gone.id)?
+            }
+        })?
+    }
+
+    fn tasks(id: i64, status: Option<str>, page: Option<u64>) -> hemo.Page<Task> fails { hemo.Error } {
+        let _ = membership(id)?
+        let c = Task.c()
+        let found = hemo.all<Task>().where(c.project_id, id).order(sql.asc(c.id))
+        if status is .Some(s) { found = found.where(c.status, s) }
+        found.page(page ?? 1)?
+    }
+    fn add_task(id: i64, input: TaskInput) -> Task fails { hemo.Error, http.Answered } {
+        let _ = membership(id)?
+        hemo.check(input)?
+        check_assignee(id, input.assignee_id)?
+        hemo.transaction(|tx: u64| -> Task {
+            provide { sql.InTx(tx) } {
+                let task = hemo.create<Task, NewTask>(NewTask { project_id: id, title: input.title.clone(), details: input.details.clone(), status: input.status.clone(), assignee_id: input.assignee_id })?
+                if task.assignee_id is .Some(_) { hemo.enqueue("task.assigned", task.id)? }
+                task
+            }
+        })?
+    }
+}
+
+/// Only a member can be given a task.
+pub fn check_assignee(project_id: i64, assignee: Option<i64>) needs { sql.Db } fails { hemo.Error } {
+    if assignee is .Some(user_id) { if !is_member(project_id, user_id)? { fail .Invalid } }
+}

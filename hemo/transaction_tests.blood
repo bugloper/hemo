@@ -1,0 +1,30 @@
+namespace hemo
+
+fn note_twice(outcome: str) -> i64 needs { sql.Db } fails { Error } {
+    transaction(|tx: u64| -> i64 {
+        provide { sql.InTx(tx) } {
+            enqueue("note", "one")?
+            if outcome == "refuse" { fail Error.Conflict }
+            if outcome == "bad query" { let _ = sql"SELECT nonsense".scalar<i64>() catch { e => fail Error.from_sql(e) } }
+            enqueue("note", "two")?
+            7
+        }
+    })?
+}
+
+fn notes() -> i64 needs { sql.Db } fails { sql.Error } { sql"SELECT count(*) FROM hemo_jobs".scalar<i64>()? }
+
+test "transaction: all of it happens, or none" {
+    provide { TestPlatform } {
+        let url = test_url()?
+        provide { TestDatabase(url, []), Db } {
+            install_tables()?
+            assert (try note_twice("refuse")) is .Err(.Conflict)
+            assert notes()? == 0
+            assert (try note_twice("bad query")) is .Err(.Internal)
+            assert notes()? == 0
+            assert note_twice("fine")? == 7
+            assert notes()? == 2
+        }
+    }
+}

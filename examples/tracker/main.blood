@@ -1,0 +1,10 @@
+namespace tracker
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let settings = hemo.Settings.load() catch { e => return hemo.boot_failed("$e") }
+        provide { hemo.Platform, hemo.Logs(settings), hemo.Database.Live(settings), hemo.Storage.Of(settings), Application } {
+            hemo.main(settings, Routes.Http.contract(), migrations())
+        }
+    }
+}

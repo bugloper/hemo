@@ -1,0 +1,24 @@
+namespace tracker
+
+pub fn m20261231123317_create_members() -> hemo.Migration {
+    hemo.Migration {
+        version: 20261231123317,
+        name: "create_members",
+        up: """
+            CREATE TABLE "members" (
+                id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                "project_id" BIGINT NOT NULL REFERENCES "projects" (id) ON DELETE CASCADE,
+                "user_id" BIGINT NOT NULL REFERENCES "users" (id) ON DELETE CASCADE,
+                "role" TEXT NOT NULL CHECK ("role" IN ('owner', 'member')),
+                created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                UNIQUE ("project_id", "user_id")
+            );
+            CREATE INDEX ON "members" ("project_id");
+            CREATE INDEX ON "members" ("user_id")
+            """,
+        down: """
+            DROP TABLE "members"
+            """,
+    }
+}

@@ -1,0 +1,69 @@
+/// How the application fits together. `hemo generate` adds lines above the `hemo:` markers.
+namespace tracker
+
+/// Every controller and the path it is mounted at. `hemo routes` prints the full table.
+@derive(http.Api)
+pub service Routes {
+    @http.mount(path: "/")
+    fn home(mut r: http.At<Home.Http.Routes>) -> http.Response
+    @http.mount(path: "/account")
+    fn account(mut r: http.At<Account.Http.Routes>) -> http.Response
+    @http.mount(path: "/projects")
+    fn projects(mut r: http.At<Projects.Http.Routes>) -> http.Response
+    @http.mount(path: "/tasks")
+    fn tasks(mut r: http.At<Tasks.Http.Routes>) -> http.Response
+    // hemo:mount
+}
+
+pub layer Routes.Live: Routes needs {
+    Home,
+    Account,
+    Projects,
+    Tasks,
+    // hemo:need
+} {
+    fn home(mut r: http.At<Home.Http.Routes>) -> http.Response { Home.Http.handle(mut r) }
+    fn account(mut r: http.At<Account.Http.Routes>) -> http.Response { Account.Http.handle(mut r) }
+    fn projects(mut r: http.At<Projects.Http.Routes>) -> http.Response { Projects.Http.handle(mut r) }
+    fn tasks(mut r: http.At<Tasks.Http.Routes>) -> http.Response { Tasks.Http.handle(mut r) }
+    // hemo:handle
+}
+
+pub layer Application: hemo.App needs { hemo.Database, hemo.Secrets, hemo.Cache, hemo.Storage } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        let _ = http.ApiTable.register<Routes.Http.Routes>(mut b, 0)?
+    }
+
+    /// The request scope: everything here is built for one request and dropped after it.
+    /// Wrapping `http.App` layers go last; the last one sees the request first.
+    fn handle(context: hemo.Context, mut req: http.Request) -> http.Response {
+        provide {
+            hemo.Current.Of(context),
+            hemo.Db,
+            Home.Live,
+            Account.Live,
+            hemo.Identity.Of(hemo.credentials(context, req)),
+            Projects.Live,
+            Tasks.Live,
+            // hemo:provide
+            Routes.Live,
+            Routes.Http.App,
+        } { http.App.handle(mut req) }
+    }
+
+    /// Does the work that `hemo.enqueue` saved for after the response.
+    fn perform(job: hemo.Job) fails { hemo.Error } {
+        provide { hemo.Current.Of(job.context()), hemo.Db } {
+            match job.name {
+                "account.reset" => mail_reset(job.input<str>()?)?,
+                "task.assigned" => mail_assignment(job.input<i64>()?)?,
+                "digest" => mail_digest()?,
+                // hemo:job
+                _ => fail .NotFound,
+            }
+        }
+    }
+
+    /// Jobs to enqueue at set times, in UTC: `hemo.Schedule { name: "report", cron: "0 3 * * *" }`.
+    fn schedules() -> Vec<hemo.Schedule> { [hemo.Schedule { name: "digest", cron: "0 6 * * 1-5" }] }
+}

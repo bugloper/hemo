@@ -1,0 +1,5 @@
+.blood/
+.env
+/bin/
+/storage/
+/infra/.state/

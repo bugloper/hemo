@@ -1,0 +1,57 @@
+namespace tracker
+
+fn upload_as(cookie: str, path: str, name: str, text: str) -> http.TestRes needs { http.Exchange } {
+    let body = "--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"$name\"\r\nContent-Type: text/plain\r\n\r\n$text\r\n--b--\r\n"
+    as_user(cookie, http.TestReq.post(path).header("Content-Type", "multipart/form-data; boundary=b").body_text(body))
+}
+
+test "tasks: assigning, mail, filters and attachments" {
+    provide { hemo.TestPlatform } {
+        let url = hemo.test_url()?
+        provide { hemo.TestDatabase(url, migrations()), hemo.Db, Application, hemo.Testing } {
+            let ada = person("ada")?
+            let bob = person("bob")?
+            let eve = person("eve")?
+            let eve_id = get_as(eve, "/account").json<Profile>()?.id
+            let id = post_as(ada, "/projects", ProjectInput { name: "Compiler", about: .None }).json<Project>()?.id
+            let bob_id = post_as(ada, "/projects/$id/members", Invitation { email: "bob@example.com" }).json<Member>()?.user_id
+            let _ = hemo.testing.run_jobs()?
+            let before = hemo.testing.sent_mail().len()
+
+            assert post_as(ada, "/projects/$id/tasks", task("Parse", "someday", .None)).status == 422
+            assert post_as(ada, "/projects/$id/tasks", task("Parse", "todo", .Some(eve_id))).status == 422
+            let t = post_as(ada, "/projects/$id/tasks", task("Parse", "todo", .Some(bob_id))).json<Task>()?.id
+            assert post_as(bob, "/projects/$id/tasks", task("Lex", "done", .Some(bob_id))).status == 201
+            assert hemo.testing.run_jobs()? == 0
+            let mail = hemo.testing.sent_mail()
+            assert mail.len() == before + 2
+            assert mail[before].to == "bob@example.com" && mail[before].text.contains("/tasks/$t")
+
+            assert get_as(ada, "/projects/$id/tasks").json<hemo.Page<Task>>()?.total == 2
+            assert get_as(ada, "/projects/$id/tasks?status=done").json<hemo.Page<Task>>()?.total == 1
+            assert put_as(bob, "/tasks/$t", task("Parse", "doing", .Some(bob_id))).json<Task>()?.status == "doing"
+            assert get_as(eve, "/tasks/$t").status == 404
+            assert put_as(eve, "/tasks/$t", task("Mine", "done", .None)).status == 404
+
+            hemo.enqueue("digest", true)?
+            assert hemo.testing.run_jobs()? == 0
+            let digest = hemo.testing.sent_mail()
+            assert digest.len() == before + 3 && digest[before + 2].text == "- Parse"
+
+            let a = upload_as(bob, "/tasks/$t/attachments", "notes.txt", "hello").json<Attachment>()?
+            assert a.name == "notes.txt"
+            assert get_as(ada, "/tasks/$t/attachments/${a.id}").body_text()? == "hello"
+            assert get_as(eve, "/tasks/$t/attachments/${a.id}").status == 404
+            assert upload_as(eve, "/tasks/$t/attachments", "x.txt", "x").status == 404
+            let b = upload_as(ada, "/tasks/$t/attachments", "more.txt", "again").json<Attachment>()?.id
+            assert delete_as(ada, "/tasks/$t/attachments/$b") == 204
+            assert get_as(ada, "/tasks/$t/attachments").json<Vec<Attachment>>()?.len() == 1
+
+            // Deleting the project takes the tasks and the files with it.
+            assert delete_as(ada, "/projects/$id") == 204
+            assert sql"SELECT count(*) FROM tasks".scalar<i64>()? == 0
+            assert hemo.testing.run_jobs()? == 0
+            assert sql"SELECT count(*) FROM hemo_files".scalar<i64>()? == 0
+        }
+    }
+}

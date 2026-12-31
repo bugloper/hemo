@@ -89,3 +89,8 @@ Made while adding the security audit:
 57. **The audit judges facts, and only reads.** One script prints facts, and tested Blood code decides. The script is sent over SSH and never saved on the server.
 58. **What can't be read is unknown, and fails the audit.** Silence must not look like safety.
 59. **Accepted failures stay in the report.** Hiding them would make the next reader think they passed.
+
+Made while building the example app:
+
+60. **`hemo.transaction` leaves `provide { sql.InTx(tx) }` to the app.** A block uses the database of the place it was written, so a version that hid the line compiled and rolled nothing back. What it adds to `sql.tx` is that failures are already a `hemo.Error`.
+61. **The example app is a member of this workspace,** not a copy with its own framework, so it can't fall behind.

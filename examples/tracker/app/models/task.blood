@@ -1,0 +1,63 @@
+namespace tracker
+
+@derive(sql.Table, std.Json, Show)
+@sql.Table(name: "tasks")
+pub struct Task {
+    pub id: i64,
+    pub project_id: i64,
+    pub title: str,
+    pub details: Option<str>,
+    pub status: str,
+    pub assignee_id: Option<i64>,
+    @sql.Table(sql_type: "TIMESTAMPTZ") pub created_at: hemo.Time,
+    @sql.Table(sql_type: "TIMESTAMPTZ") pub updated_at: hemo.Time,
+}
+
+/// What a client may set. Leave out anything they must not.
+@derive(std.Json, sql.Row, sql.Params)
+pub struct TaskInput {
+    pub title: str,
+    pub details: Option<str>,
+    pub status: str,
+    pub assignee_id: Option<i64>,
+}
+
+impl hemo.Validate for TaskInput {
+    fn validate(input: Self, mut errors: hemo.Errors) {
+        errors.present("title", input.title)
+        errors.max_bytes("title", input.title, 200)
+        errors.check("status", input.status == "todo" || input.status == "doing" || input.status == "done", "must be todo, doing or done")
+    }
+}
+
+/// A new row: what the client sent, and the project from the path.
+@derive(sql.Row, sql.Params)
+pub struct NewTask { pub project_id: i64, pub title: str, pub details: Option<str>, pub status: str, pub assignee_id: Option<i64> }
+
+/// A task the signed-in user may see, or 404, so that nobody learns that it exists.
+pub fn visible_task(id: i64) -> Task needs { sql.Db, hemo.Identity } fails { hemo.Error } {
+    let task = hemo.find<Task, i64>(id)?
+    let _ = membership(task.project_id)?
+    task
+}
+
+/// The job behind an assignment. The task may have changed since, so it looks again.
+pub fn mail_assignment(task_id: i64) needs { sql.Db, hemo.Current } fails { hemo.Error } {
+    let .Some(task) = hemo.all<Task>().where(Task.c().id, task_id).first()? else { return }
+    let .Some(assignee) = task.assignee_id else { return }
+    let user = hemo.find<User, i64>(assignee)?
+    let link = hemo.Current.link("/tasks/$task_id")
+    hemo.deliver(hemo.Message { to: user.email.clone(), subject: "A task for you: ${task.title}", text: "You were given the task \"${task.title}\".\n\n$link" })?
+}
+
+@derive(sql.Row)
+priv struct OpenTasks { priv email: str, priv titles: str }
+
+/// The daily job: one email to each person with unfinished tasks.
+pub fn mail_digest() needs { sql.Db } fails { hemo.Error } {
+    let people = sql"""
+        SELECT u.email, string_agg('- ' || t.title, E'\\n' ORDER BY t.id) AS titles
+        FROM tasks t JOIN users u ON u.id = t.assignee_id WHERE t.status <> 'done' GROUP BY u.email ORDER BY u.email
+        """.query_as<OpenTasks>() catch { e => fail hemo.Error.from_sql(e) }
+    for p in people { hemo.deliver(hemo.Message { to: p.email.clone(), subject: "Your open tasks", text: p.titles.clone() })? }
+}

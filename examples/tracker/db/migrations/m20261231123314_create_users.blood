@@ -1,0 +1,23 @@
+namespace tracker
+
+pub fn m20261231123314_create_users() -> hemo.Migration {
+    hemo.Migration {
+        version: 20261231123314,
+        name: "create_users",
+        up: """
+            CREATE TABLE users (
+                id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                email TEXT NOT NULL UNIQUE,
+                password_hash TEXT NOT NULL,
+                role TEXT NOT NULL DEFAULT 'member' CHECK (role IN ('member', 'admin')),
+                verified_at TIMESTAMPTZ,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+            );
+            ${hemo.SESSION_TABLES}
+            """,
+        down: """
+            ${hemo.DROP_SESSION_TABLES}, users
+            """,
+    }
+}

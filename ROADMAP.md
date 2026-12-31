@@ -48,7 +48,7 @@ The order is Identity, then observability steps O1 to O3, then deployment, then 
 | `hemo generate auth` | Tested in CI |
 | Permissions: `require_user`, `authorize`, `require_in_person`, roles, verified users | Tested |
 | Password reset, email verification, API tokens | Tested; verification also through a running server in CI |
-| Jobs: retries, giving up, schedules, transactions, taking over from a dead process | Tested; a dead process is simulated |
+| Jobs: retries, giving up, schedules, transactions, taking over from a dead process | Tested; also live, with a process killed during a job |
 | Email over SMTP | Encoding and address checks tested. Checked live: Gmail's server up to the login, with an invalid login; refusal of bad certificates and of servers without encryption. **No message has been delivered through a real provider yet** |
 | TLS through AWS-LC | Checked live as a client on macOS arm64 |
 | Request recording, `/metrics`, issues, `/hemo` dashboard | Tested, checked live, dashboard and metrics in CI |
@@ -62,7 +62,8 @@ The order is Identity, then observability steps O1 to O3, then deployment, then 
 | Uploads, files in a folder | Tested, with 20,000 damaged forms; on a deployed server in CI |
 | Files in S3 | Signing tested; checked live against rclone's S3 server. Not tried: AWS, R2 or another provider |
 | Cache | Tested |
-| Phase 4 (example app), compression, load and soak tests | Not started |
+| Example app, `examples/tracker` | Tested in CI. Checked live on macOS arm64, killed in the middle of a job too: another process reported the crash and finished the job 67 seconds later |
+| Compression, load and soak tests | Not started |
 
 ## Phase 1 results
 

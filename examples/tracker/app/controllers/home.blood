@@ -1,0 +1,14 @@
+namespace tracker
+
+@derive(std.Json, Eq, Show)
+pub struct Welcome { pub message: str }
+
+@derive(http.Api)
+pub service Home {
+    @http.get(path: "/", body_plan: .Worker)
+    fn index() -> Welcome
+}
+
+pub layer Home.Live: Home {
+    fn index() -> Welcome { Welcome { message: "Welcome to tracker" } }
+}

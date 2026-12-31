@@ -1,0 +1,25 @@
+namespace tracker
+
+@derive(sql.Table, std.Json, Show)
+@sql.Table(name: "projects")
+pub struct Project {
+    pub id: i64,
+    pub name: str,
+    pub about: Option<str>,
+    @sql.Table(sql_type: "TIMESTAMPTZ") pub created_at: hemo.Time,
+    @sql.Table(sql_type: "TIMESTAMPTZ") pub updated_at: hemo.Time,
+}
+
+/// What a client may set. Leave out anything they must not.
+@derive(std.Json, sql.Row, sql.Params)
+pub struct ProjectInput {
+    pub name: str,
+    pub about: Option<str>,
+}
+
+impl hemo.Validate for ProjectInput {
+    fn validate(input: Self, mut errors: hemo.Errors) {
+        errors.present("name", input.name)
+        errors.max_bytes("name", input.name, 200)
+    }
+}

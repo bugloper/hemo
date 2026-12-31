@@ -1,0 +1,38 @@
+namespace tracker
+
+@derive(sql.Table, std.Json, Show)
+@sql.Table(name: "members")
+pub struct Member {
+    pub id: i64,
+    pub project_id: i64,
+    pub user_id: i64,
+    pub role: str,
+    @sql.Table(sql_type: "TIMESTAMPTZ") pub created_at: hemo.Time,
+    @sql.Table(sql_type: "TIMESTAMPTZ") pub updated_at: hemo.Time,
+}
+
+@derive(sql.Row, sql.Params)
+pub struct NewMember { pub project_id: i64, pub user_id: i64, pub role: str }
+
+/// Someone with an account, by email address.
+@derive(std.Json)
+pub struct Invitation { pub email: str }
+
+@derive(std.Json, sql.Row)
+pub struct Person { pub user_id: i64, pub email: str, pub role: str }
+
+/// The signed-in user's place in a project, or 404.
+pub fn membership(project_id: i64) -> Member needs { sql.Db, hemo.Identity } fails { hemo.Error } {
+    let c = Member.c()
+    let found = hemo.all<Member>().where(c.project_id, project_id).where(c.user_id, hemo.require_user()?).first()?
+    let .Some(member) = found else { fail .NotFound }
+    member
+}
+
+/// The same for owners, or 403 for a member who isn't one.
+pub fn ownership(project_id: i64) needs { sql.Db, hemo.Identity } fails { hemo.Error } { hemo.authorize(membership(project_id)?.role == "owner")? }
+
+pub fn is_member(project_id: i64, user_id: i64) -> bool needs { sql.Db } fails { hemo.Error } {
+    let c = Member.c()
+    hemo.all<Member>().where(c.project_id, project_id).where(c.user_id, user_id).count()? == 1
+}

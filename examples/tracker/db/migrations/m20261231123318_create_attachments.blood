@@ -1,0 +1,22 @@
+namespace tracker
+
+pub fn m20261231123318_create_attachments() -> hemo.Migration {
+    hemo.Migration {
+        version: 20261231123318,
+        name: "create_attachments",
+        up: """
+            CREATE TABLE "attachments" (
+                id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                "task_id" BIGINT NOT NULL REFERENCES "tasks" (id) ON DELETE CASCADE,
+                "file_id" BIGINT NOT NULL REFERENCES hemo_files (id),
+                "name" TEXT NOT NULL,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+            );
+            CREATE INDEX ON "attachments" ("task_id")
+            """,
+        down: """
+            DROP TABLE "attachments"
+            """,
+    }
+}

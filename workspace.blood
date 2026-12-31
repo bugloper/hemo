@@ -1,4 +1,4 @@
 Workspace {
-    members: ["hemo", "cli"]
+    members: ["hemo", "cli", "examples/tracker"]
     toolchain: "0.0.28"
 }

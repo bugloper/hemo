@@ -1,0 +1,25 @@
+namespace tracker
+
+pub fn m20261231123316_create_tasks() -> hemo.Migration {
+    hemo.Migration {
+        version: 20261231123316,
+        name: "create_tasks",
+        up: """
+            CREATE TABLE "tasks" (
+                id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                "project_id" BIGINT NOT NULL REFERENCES "projects" (id) ON DELETE CASCADE,
+                "title" TEXT NOT NULL,
+                "details" TEXT,
+                "status" TEXT NOT NULL CHECK ("status" IN ('todo', 'doing', 'done')),
+                "assignee_id" BIGINT REFERENCES "users" (id) ON DELETE SET NULL,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+            );
+            CREATE INDEX ON "tasks" ("project_id");
+            CREATE INDEX ON "tasks" ("assignee_id")
+            """,
+        down: """
+            DROP TABLE "tasks"
+            """,
+    }
+}

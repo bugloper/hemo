@@ -1,0 +1,13 @@
+namespace tracker
+
+/// Every schema change, oldest first. `hemo generate` adds lines above the marker.
+pub fn migrations() -> Vec<hemo.Migration> {
+    [
+        m20261231123314_create_users(),
+        m20261231123315_create_projects(),
+        m20261231123316_create_tasks(),
+        m20261231123317_create_members(),
+        m20261231123318_create_attachments(),
+        // hemo:migration
+    ]
+}

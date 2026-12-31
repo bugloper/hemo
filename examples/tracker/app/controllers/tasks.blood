@@ -1,0 +1,71 @@
+namespace tracker
+
+@derive(http.Api)
+pub service Tasks {
+    @http.get(path: "/{id}", body_plan: .Worker)
+    fn show(id: i64) -> Task fails { hemo.Error }
+    @http.put(path: "/{id}", body_plan: .Worker)
+    @http.body(input)
+    fn update(id: i64, input: TaskInput) -> Task fails { hemo.Error, http.Answered }
+    @http.delete(path: "/{id}", status: 204, body_plan: .Worker)
+    fn delete(id: i64) fails { hemo.Error }
+
+    @http.get(path: "/{id}/attachments", body_plan: .Worker)
+    fn attachments(id: i64) -> Vec<Attachment> fails { hemo.Error }
+    @http.post(path: "/{id}/attachments", status: 201, body_plan: .Worker)
+    @http.request(req)
+    fn attach(id: i64, req: http.Request) -> Attachment fails { hemo.Error }
+    @http.get(path: "/{id}/attachments/{attachment_id}", body_plan: .Worker)
+    fn download(id: i64, attachment_id: i64) -> http.Response fails { hemo.Error }
+    @http.delete(path: "/{id}/attachments/{attachment_id}", status: 204, body_plan: .Worker)
+    fn detach(id: i64, attachment_id: i64) fails { hemo.Error }
+}
+
+/// An attachment of this task, or 404.
+priv fn attachment_of(task: i64, id: i64) -> Attachment needs { sql.Db, hemo.Identity } fails { hemo.Error } {
+    let _ = visible_task(task)?
+    let found = hemo.find<Attachment, i64>(id)?
+    if found.task_id != task { fail .NotFound }
+    found
+}
+
+pub layer Tasks.Live: Tasks needs { sql.Db, hemo.Identity, hemo.Storage, hemo.Secrets } {
+    fn show(id: i64) -> Task fails { hemo.Error } { visible_task(id)? }
+    fn update(id: i64, input: TaskInput) -> Task fails { hemo.Error, http.Answered } {
+        let before = visible_task(id)?
+        hemo.check(input)?
+        check_assignee(before.project_id, input.assignee_id)?
+        hemo.transaction(|tx: u64| -> Task {
+            provide { sql.InTx(tx) } {
+                let task = hemo.update<Task, i64, TaskInput>(id, input)?
+                if task.assignee_id is .Some(_) && task.assignee_id != before.assignee_id { hemo.enqueue("task.assigned", id)? }
+                task
+            }
+        })?
+    }
+    fn delete(id: i64) fails { hemo.Error } {
+        let _ = visible_task(id)?
+        hemo.transaction(|tx: u64| -> () {
+            provide { sql.InTx(tx) } {
+                delete_files(hemo.all<Attachment>().where(Attachment.c().task_id, id).load()?)?
+                hemo.delete<Task, i64>(id)?
+            }
+        })?
+    }
+
+    fn attachments(id: i64) -> Vec<Attachment> fails { hemo.Error } {
+        let _ = visible_task(id)?
+        hemo.all<Attachment>().where(Attachment.c().task_id, id).load()?
+    }
+    fn attach(id: i64, req: http.Request) -> Attachment fails { hemo.Error } {
+        let _ = visible_task(id)?
+        let .Some(upload) = hemo.read_upload_form(req)?.file("file") else { fail .Invalid }
+        let file = hemo.save_file(upload)?
+        hemo.create<Attachment, NewAttachment>(NewAttachment { task_id: id, file_id: file.id, name: file.name })?
+    }
+    fn download(id: i64, attachment_id: i64) -> http.Response fails { hemo.Error } { hemo.send_file(attachment_of(id, attachment_id)?.file_id)? }
+    fn detach(id: i64, attachment_id: i64) fails { hemo.Error } {
+        let gone = attachment_of(id, attachment_id)?
+        hemo.transaction(|tx: u64| -> () { provide { sql.InTx(tx) } { delete_files([gone])? } })?
+    }
+}

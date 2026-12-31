@@ -1,0 +1,13 @@
+namespace tracker
+
+test "the home page welcomes visitors" {
+    provide { hemo.Database.None, Application, hemo.Testing } {
+        let r = hemo.testing.get("/")
+        assert r.status == 200
+        assert r.json<Welcome>()?.message == "Welcome to tracker"
+    }
+}
+
+test "every route is safe to serve" {
+    provide { hemo.Database.None, Application, hemo.Testing } { hemo.check_routes()? }
+}

@@ -1,0 +1,104 @@
+namespace tracker
+
+/// An account. It has no JSON form, so a password hash can't end up in a response: use `Profile`.
+@derive(sql.Table)
+@sql.Table(name: "users")
+pub struct User {
+    pub id: i64,
+    pub email: str,
+    pub password_hash: str,
+    /// `member` or `admin`.
+    pub role: str,
+    /// When its owner opened a link sent to `email`.
+    @sql.Table(sql_type: "TIMESTAMPTZ") pub verified_at: Option<hemo.Time>,
+    @sql.Table(sql_type: "TIMESTAMPTZ") pub created_at: hemo.Time,
+    @sql.Table(sql_type: "TIMESTAMPTZ") pub updated_at: hemo.Time,
+}
+
+@derive(sql.Row, sql.Params)
+pub struct NewUser { pub email: str, pub password_hash: str }
+
+@derive(sql.Row, sql.Params)
+pub struct NewPassword { pub password_hash: str }
+
+/// What clients see of an account.
+@derive(std.Json)
+pub struct Profile { pub id: i64, pub email: str, pub role: str, pub verified: bool }
+
+pub fn User.profile(u: User) -> Profile { Profile { id: u.id, email: u.email.clone(), role: u.role.clone(), verified: u.verified_at is .Some(_) } }
+
+pub fn User.is_admin(u: User) -> bool { u.role == "admin" }
+
+pub fn user_by_email(email: str) -> Option<User> needs { sql.Db } fails { hemo.Error } { hemo.all<User>().where(User.c().email, normal_email(email)).first()? }
+
+/// The signed-in user, or 401.
+pub fn current_user() -> User needs { sql.Db, hemo.Identity } fails { hemo.Error } { hemo.find<User, i64>(hemo.require_user()?)? }
+
+/// The signed-in user if their email address is verified, or 403.
+pub fn require_verified() -> User needs { sql.Db, hemo.Identity } fails { hemo.Error } {
+    let user = current_user()?
+    hemo.authorize(user.verified_at is .Some(_))?
+    user
+}
+
+/// The signed-in user if they are an admin, or 403.
+pub fn require_admin() -> User needs { sql.Db, hemo.Identity } fails { hemo.Error } {
+    let user = current_user()?
+    hemo.authorize(user.is_admin())?
+    user
+}
+
+/// What someone types to sign up or log in.
+@derive(std.Json)
+pub struct Credentials { pub email: str, pub password: str }
+
+@derive(std.Json)
+pub struct PasswordChange { pub current: str, pub password: str }
+
+@derive(std.Json)
+pub struct EmailAddress { pub email: str }
+
+/// What the page behind a reset link sends.
+@derive(http.Query)
+pub struct ResetForm { pub password: str }
+
+/// `days` until it stops working; 0 is never.
+@derive(std.Json)
+pub struct NewToken { pub name: str, pub can_write: bool, pub days: i64 }
+
+/// The only time the token is shown.
+@derive(std.Json)
+pub struct TokenOnce { pub token: str }
+
+/// One spelling per address, so `Ada@x.com ` and `ada@x.com` are the same account.
+pub fn normal_email(raw: str) -> str { std.text.lower(raw.trim()) }
+
+priv fn check_password(mut errors: hemo.Errors, password: str) {
+    errors.check("password", password.len() >= 12, "is too short (at least 12 bytes)")
+    errors.max_bytes("password", password, 1024)
+}
+
+impl hemo.Validate for Credentials {
+    fn validate(input: Self, mut errors: hemo.Errors) {
+        let email = normal_email(input.email)
+        errors.check("email", email.contains("@") && !email.contains(" "), "isn't an email address")
+        errors.max_bytes("email", email, 254)
+        check_password(mut errors, input.password)
+    }
+}
+
+impl hemo.Validate for PasswordChange {
+    fn validate(input: Self, mut errors: hemo.Errors) { check_password(mut errors, input.password) }
+}
+
+impl hemo.Validate for ResetForm {
+    fn validate(input: Self, mut errors: hemo.Errors) { check_password(mut errors, input.password) }
+}
+
+impl hemo.Validate for NewToken {
+    fn validate(input: Self, mut errors: hemo.Errors) {
+        errors.present("name", input.name)
+        errors.max_bytes("name", input.name, 100)
+        errors.check("days", input.days >= 0 && input.days <= 3650, "must be 0 to 3650")
+    }
+}

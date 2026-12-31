@@ -1,0 +1,20 @@
+namespace tracker
+
+pub fn m20261231123315_create_projects() -> hemo.Migration {
+    hemo.Migration {
+        version: 20261231123315,
+        name: "create_projects",
+        up: """
+            CREATE TABLE "projects" (
+                id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                "name" TEXT NOT NULL,
+                "about" TEXT,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+            )
+            """,
+        down: """
+            DROP TABLE "projects"
+            """,
+    }
+}

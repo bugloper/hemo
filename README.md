@@ -84,10 +84,12 @@ Failures become responses: missing row 404, unique or foreign key conflict 409, 
 To make several changes together:
 
 ```blood
-sql.tx(|mut tx: sql.Tx| -> i64 {
-    provide { sql.InTx(tx.id()) } { ... }    // every hemo call in here is in the transaction
+hemo.transaction(|tx: u64| -> Post {
+    provide { sql.InTx(tx) } { ... }    // every hemo call in here is in the transaction
 })?
 ```
+
+Only what is inside `provide { sql.InTx(tx) }` can be undone. Without that line it compiles and runs, but outside the transaction.
 
 ## Migrations
 
@@ -249,7 +251,7 @@ test "a missing post is a 404" {
 
 `hemo.testing.run_jobs()` runs the jobs that are due and returns how many failed. `hemo.testing.sent_mail()` returns the emails they sent; nothing leaves the test.
 
-`hemo.testing` has `get`, `post`, `put`, `delete` and `call` (any `http.TestReq`). They run the full stack in memory. `blood test` compiles only what the tests reach, so run `blood check` too.
+`hemo.testing` has `get`, `post`, `put`, `delete` and `call` (any `http.TestReq`). They run the full stack in memory. As a signed-in user: `hemo.testing.call(http.TestReq.post("/posts").json(input).header("Cookie", cookie))`. [`examples/tracker`](examples/tracker) shows this and most of the rest in a whole app. `blood test` compiles only what the tests reach, so run `blood check` too.
 
 ## Settings
 

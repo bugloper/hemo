@@ -1,0 +1,23 @@
+namespace tracker
+
+@derive(sql.Table, std.Json, Show)
+@sql.Table(name: "attachments")
+pub struct Attachment {
+    pub id: i64,
+    pub task_id: i64,
+    pub file_id: i64,
+    pub name: str,
+    @sql.Table(sql_type: "TIMESTAMPTZ") pub created_at: hemo.Time,
+    @sql.Table(sql_type: "TIMESTAMPTZ") pub updated_at: hemo.Time,
+}
+
+@derive(sql.Row, sql.Params)
+pub struct NewAttachment { pub task_id: i64, pub file_id: i64, pub name: str }
+
+/// Deletes the files of a task or a whole project, before the rows that name them go.
+pub fn delete_files(attachments: [Attachment]) needs { sql.Db } fails { hemo.Error } {
+    for a in attachments {
+        hemo.delete<Attachment, i64>(a.id)?
+        hemo.delete_file(a.file_id)?
+    }
+}
