@@ -86,7 +86,7 @@ test "every response has security headers, and an app can override them" {
 }
 
 test "HSTS is sent in production only" {
-    provide { DemoApp, Recorder.None, Console.Closed, std.Log.Null, std.sys.Clock.Fixed, Readiness.Always, Boot.Of(.Production, 1), Edge } {
+    provide { DemoApp, Recorder.None, Console.Closed, std.Log.Null, std.sys.Clock.Fixed, Readiness.Always, Boot.Of(.Production, 1, "https://app.test"), Edge } {
         assert http.call_exchange(http.TestReq.get("/up")).has_header("Strict-Transport-Security")
     }
 }

@@ -1,0 +1,276 @@
+/// Email over SMTP.
+namespace hemo
+
+@derive(std.Json, Eq, Show)
+pub struct Message { pub to: str, pub subject: str, pub text: str }
+
+@derive(Eq, Show)
+pub enum MailError {
+    /// `SMTP_URL` or `MAIL_FROM` is missing or wrong.
+    NotConfigured { why: str },
+    /// An address or the subject can't be sent, for example because it has a line break in it.
+    BadMessage { why: str },
+    Unreachable { why: str },
+    /// What the mail server answered.
+    Refused { reply: str },
+}
+
+/// Sends one message. Controllers use `hemo.deliver`, which retries.
+pub shareable service Mail { fn send(m: Message) fails { MailError } }
+
+/// Where mail goes, from `smtp://user:password@host:587` or `smtps://user:password@host:465`.
+priv struct Smtp { priv implicit_tls: bool, priv user: str, priv password: std.Redacted<str>, priv host: str, priv port: u16 }
+
+priv fn decoded(s: str) -> Option<str> {
+    let raw = std.enc.percent_decode_bytes(std.bytes.of_str(s)) catch { _ => return .None }
+    let text = std.bytes.to_str(raw) catch { _ => return .None }
+    .Some(text)
+}
+
+priv fn parse_smtp(url: str) -> Option<Smtp> {
+    let implicit_tls = url.starts_with("smtps://")
+    if !implicit_tls && !url.starts_with("smtp://") { return .None }
+    let start: u64 = if implicit_tls { 8 } else { 7 }
+    let rest: str = url[start..url.len()].clone()
+    if rest.ends_with("/") { rest = rest[0..rest.len() - 1].clone() }
+    let user: str = ""
+    let password: str = ""
+    let parts = rest.split("@")
+    if parts.len() > 2 { return .None }
+    if parts.len() == 2 {
+        let login = parts[0].split(":")
+        if login.len() != 2 { return .None }
+        let .Some(u) = decoded(login[0]) else { return .None }
+        let .Some(p) = decoded(login[1]) else { return .None }
+        user = u
+        password = p
+    }
+    let place = parts[parts.len() - 1].split(":")
+    if place.len() > 2 || place[0].is_empty() { return .None }
+    let port = if place.len() == 2 { place[1].parse_u64() ?? 0 } else if implicit_tls { 465 } else { 587 }
+    if port == 0 || port > 65_535 { return .None }
+    .Some(Smtp { implicit_tls, user, password: std.Redacted.new(password), host: place[0].clone(), port: port.to_u16() })
+}
+
+/// This machine, where a relay or a development mailbox may listen without TLS.
+priv fn is_loopback(host: str) -> bool { host == "localhost" || host.starts_with("127.") }
+
+/// Whether `s` can stand between `<` and `>` in SMTP without changing what the server is told.
+priv fn is_address(s: str) -> bool {
+    let at: u64 = 0
+    for b in std.bytes.of_str(s) {
+        if b <= 32 || b >= 127 || b == '<' || b == '>' { return false }
+        if b == '@' { at += 1 }
+    }
+    at == 1 && !s.starts_with("@") && !s.ends_with("@") && s.len() <= 254
+}
+
+priv fn domain_of(address: str) -> str { address.split("@").get_cloned(1) ?? "localhost" }
+
+/// Text that isn't plain ASCII, as RFC 2047 words of at most 75 characters.
+priv fn header_text(s: str) -> str {
+    let plain = true
+    for b in std.bytes.of_str(s) { if b < 32 || b >= 127 { plain = false } }
+    if plain && s.len() <= 200 { return s.clone() }
+    let out: str = ""
+    let word: str = ""
+    for c in s.chars() {
+        word.push_char(c)
+        if word.len() >= 40 {
+            if !out.is_empty() { out.push("\r\n ") }
+            out.push("=?UTF-8?B?${std.enc.base64_str(std.bytes.of_str(word), .Standard)}?=")
+            word = ""
+        }
+    }
+    if !word.is_empty() {
+        if !out.is_empty() { out.push("\r\n ") }
+        out.push("=?UTF-8?B?${std.enc.base64_str(std.bytes.of_str(word), .Standard)}?=")
+    }
+    out
+}
+
+/// The whole message. The text is base64, so nothing in it can end the message early.
+priv fn compose(m: Message, from: str, id: str, date: str) -> str {
+    let body = std.enc.base64_str(std.bytes.of_str(m.text), .Standard)
+    let out: str = "From: <$from>\r\nTo: <${m.to}>\r\nSubject: ${header_text(m.subject)}\r\nDate: $date\r\nMessage-ID: <$id@${domain_of(from)}>\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n"
+    let at: u64 = 0
+    while at < body.len() {
+        let end = std.num.min(at + 76, body.len())
+        out.push(body[at..end])
+        out.push("\r\n")
+        at = end
+    }
+    out
+}
+
+priv fn check_message(m: Message) fails { MailError } {
+    if !is_address(m.to) { fail .BadMessage { why: "the recipient isn't an email address" } }
+    if m.subject.contains("\r") || m.subject.contains("\n") { fail .BadMessage { why: "the subject has a line break" } }
+}
+
+priv const REPLY_LINES: u64 = 100
+
+/// The code of an SMTP reply line, and whether it is the last line of its reply.
+priv fn reply_line(line: str) -> Option<(u64, bool)> {
+    if line.len() < 3 { return .None }
+    let code = line[0..3].parse_u64() catch { _ => return .None }
+    .Some((code, line.len() == 3 || line[3..4] == " "))
+}
+
+priv fn io_failed(e: std.sys.IoError) -> MailError { .Unreachable { why: "${e.kind}" } }
+
+/// Reads one line without reading past it, so that nothing sent early can be taken for encrypted.
+priv fn plain_line(fd: std.os.Fd, deadline: u64) -> str needs { std.sys.Net, std.sys.Clock } fails { MailError } {
+    let line = std.bytes.Bytes.new()
+    while line.len() < 2_000 {
+        if std.sys.Clock.now() > deadline { fail .Unreachable { why: "the mail server took too long" } }
+        if (std.sys.Net.readable(fd) catch { e => fail io_failed(e) }) == 0 {
+            std.sys.Clock.sleep(std.time.millis(5))
+            continue
+        }
+        let got = std.sys.Net.recv_upto(fd, mut line, 1) catch { e => fail io_failed(e) }
+        if got == 0 { fail .Unreachable { why: "the mail server closed the connection" } }
+        if line.view_of()[line.len() - 1] == '\n' { return (std.bytes.to_str(line.view_of()) ?? "").trim() }
+    }
+    fail .Unreachable { why: "the mail server sent a line that is too long" }
+}
+
+priv fn plain_reply(fd: std.os.Fd, want: u64, deadline: u64) needs { std.sys.Net, std.sys.Clock } fails { MailError } {
+    for _ in 0..REPLY_LINES {
+        let line = plain_line(fd, deadline)?
+        let .Some(r) = reply_line(line) else { fail .Refused { reply: line } }
+        if r.1 { if r.0 == want { return } else { fail .Refused { reply: line } } }
+    }
+    fail .Unreachable { why: "the mail server's answer has no end" }
+}
+
+/// Asks for encryption on a plain connection. A server that doesn't offer it is refused.
+priv fn start_tls(fd: std.os.Fd, me: str, deadline: u64) needs { std.sys.Net, std.sys.Clock } fails { MailError } {
+    plain_reply(fd, 220, deadline)?
+    std.sys.Net.send(fd, std.bytes.of_str("EHLO $me\r\n")) catch { e => fail io_failed(e) }
+    plain_reply(fd, 250, deadline)?
+    std.sys.Net.send(fd, std.bytes.of_str("STARTTLS\r\n")) catch { e => fail io_failed(e) }
+    plain_reply(fd, 220, deadline)?
+    // Anything here was sent before encryption began, perhaps by someone in between.
+    if (std.sys.Net.readable(fd) catch { e => fail io_failed(e) }) != 0 { fail .Unreachable { why: "the mail server sent text before encryption started" } }
+}
+
+priv fn say_and_expect(mut s: http.Socket, text: str, want: u64, deadline: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { MailError } {
+    if !text.is_empty() { s.write_all(std.bytes.of_str(text), deadline) catch { _ => fail .Unreachable { why: "sending to the mail server failed" } } }
+    for _ in 0..REPLY_LINES {
+        let line = (s.read_line_str(2_000, deadline) catch { _ => fail .Unreachable { why: "reading from the mail server failed" } }) ?? ""
+        if line.is_empty() { fail .Unreachable { why: "the mail server closed the connection" } }
+        let .Some(r) = reply_line(line.trim()) else { fail .Refused { reply: line.trim() } }
+        if r.1 { if r.0 == want { return } else { fail .Refused { reply: line.trim() } } }
+    }
+    fail .Unreachable { why: "the mail server's answer has no end" }
+}
+
+/// The part of the conversation that both kinds of connection share.
+priv fn hand_over(mut s: http.Socket, to: Smtp, from: str, me: str, m: Message, text: str, greeted: bool, deadline: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { MailError } {
+    if !greeted { say_and_expect(mut s, "", 220, deadline)? }
+    say_and_expect(mut s, "EHLO $me\r\n", 250, deadline)?
+    if !to.user.is_empty() {
+        let login: Vec<u8> = [0u8]
+        for b in std.bytes.of_str(to.user) { login.push(b) }
+        login.push(0)
+        for b in std.bytes.of_str(to.password.expose()) { login.push(b) }
+        say_and_expect(mut s, "AUTH PLAIN ${std.enc.base64_str(login, .Standard)}\r\n", 235, deadline)?
+    }
+    say_and_expect(mut s, "MAIL FROM:<$from>\r\n", 250, deadline)?
+    say_and_expect(mut s, "RCPT TO:<${m.to}>\r\n", 250, deadline)?
+    say_and_expect(mut s, "DATA\r\n", 354, deadline)?
+    say_and_expect(mut s, "$text.\r\n", 250, deadline)?
+    // The message is accepted, so how the goodbye goes doesn't matter.
+    s.write_all(std.bytes.of_str("QUIT\r\n"), deadline) ?? ()
+}
+
+priv fn connect_to(host: str, port: u16) -> std.os.Fd from {} needs { std.sys.Net, std.sys.Dns } fails { MailError } {
+    let found = std.sys.Dns.resolve(host) catch { _ => fail .Unreachable { why: "$host has no address" } }
+    let addresses = std.sys.SocketAddr.from_dns(found, port) catch { _ => fail .Unreachable { why: "$host has no address" } }
+    for a in addresses {
+        if (try std.sys.Net.connect(a, .Some(std.os.Timespec { sec: 10, nsec: 0 }))) is .Ok(fd) { return fd }
+    }
+    fail .Unreachable { why: "can't connect to $host:$port" }
+}
+
+priv fn encrypt(move fd: std.os.Fd, host: str, deadline: u64) -> http.Socket needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls } fails { MailError } {
+    let config = try { tls.ClientConfig { server_name: tls.ServerName.parse(host)?, roots: tls.TrustStore.system()? } } catch {
+        _ => { std.sys.Net.close_quiet(move fd); fail .NotConfigured { why: "this machine's trusted certificates can't be read" } }
+    }
+    let seed: [u8; 32] = [0; 32]
+    let random_bytes = std.sys.Random.bytes(32) catch { _ => { std.sys.Net.close_quiet(move fd); fail .Unreachable { why: "the system random source failed" } } }
+    for i in 0..32 { seed[i] = random_bytes[i] }
+    if (try std.sys.Net.set_nonblocking(fd, true)) is .Err(_) { std.sys.Net.close_quiet(move fd); fail .Unreachable { why: "the connection can't be used" } }
+    let now = std.sys.Clock.now() / 1_000_000
+    let hs = tls.io.Handshake.client(move config, move fd, seed, std.sys.Clock.wall(), now, 15_000) catch { e => { let why = "$e"; fail .Unreachable { why: "encryption failed: $why" } } }
+    http.Socket.handshake(move hs, deadline) catch {
+        std.sys.IoError { kind, .. } => fail .Unreachable { why: "encryption failed: $kind" }
+        _ => fail .Unreachable { why: "encryption failed, or $host's certificate isn't valid" }
+    }
+}
+
+/// Sends one message. Over a network the connection is always encrypted and the certificate
+/// checked; there is no fallback.
+priv fn send_smtp(to: Smtp, from: str, m: Message) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls } fails { MailError } {
+    check_message(m)?
+    let deadline = std.sys.Clock.now() + 30_000_000_000
+    let me = domain_of(from)
+    let id = std.text.to_hex(std.sys.Random.bytes(16) catch { _ => fail .Unreachable { why: "the system random source failed" } })
+    let text = compose(m, from, id, http.format_date(std.sys.Clock.wall()).replace("GMT", "+0000"))
+    let fd = connect_to(to.host, to.port)?
+    let plain = !to.implicit_tls && is_loopback(to.host)
+    let greeted = !to.implicit_tls && !plain
+    if greeted {
+        if (try start_tls(fd, me, deadline)) is .Err(e) { std.sys.Net.close_quiet(move fd); fail e }
+    }
+    let socket = if plain { http.Socket.from_fd(move fd) catch { e => fail io_failed(e) } } else { encrypt(move fd, to.host, deadline)? }
+    let sent = try hand_over(mut socket, to, from, me, m, text, greeted, deadline)
+    socket.close()
+    sent?
+}
+
+priv enum Route { Send(Smtp), Show, Nowhere { why: str } }
+
+priv fn route_of(s: Settings) -> Route {
+    if s.smtp_url.expose().is_empty() {
+        return if s.env is .Production { .Nowhere { why: "SMTP_URL is not set" } } else { .Show }
+    }
+    if !is_address(s.mail_from) { return .Nowhere { why: "MAIL_FROM is not set to an email address" } }
+    match parse_smtp(s.smtp_url.expose()) { .Some(to) => .Send(to), .None => .Nowhere { why: "SMTP_URL is not a valid smtp:// or smtps:// URL" } }
+}
+
+/// Sends through `SMTP_URL`. Without one, development writes each message to the log instead, and
+/// production fails.
+pub layer Mail.Of(settings: Settings): Mail needs { std.Log, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls } {
+    let route: Route = route_of(settings)
+    let from: str = sender_of(settings)
+
+    fn send(m: Message) fails { MailError } {
+        match route {
+            .Send(to) => send_smtp(to, from, m)?,
+            .Show => { check_message(m)?; std.Log.info("mail (not sent, because SMTP_URL is not set)", [.Str("to", m.to), .Str("subject", m.subject), .Str("text", m.text)]) }
+            .Nowhere { why } => fail .NotConfigured { why: why.clone() },
+        }
+    }
+}
+
+priv fn sender_of(s: Settings) -> str { s.mail_from.clone() }
+
+/// Mail a test has sent.
+pub service Outbox { fn sent() -> Vec<Message> }
+
+priv fn new_box() -> std.sync.Shared<std.sync.Mutex<Vec<Message>>> { std.sync.Shared.new_mutex<Vec<Message>>([]) }
+priv fn close_box(move held: std.sync.Shared<std.sync.Mutex<Vec<Message>>>) { std.sync.Shared.release_mutex<Vec<Message>>(move held) }
+
+/// Keeps messages for a test to read.
+pub layer Mail.Memory: Mail, Outbox {
+    let held: std.sync.Shared<std.sync.Mutex<Vec<Message>>> = new_box()
+    defer close_box(move held)
+
+    fn send(m: Message) fails { MailError } {
+        check_message(m)?
+        held.with_mutex(|mut all| { all.push(m.clone()) })
+    }
+    fn sent() -> Vec<Message> { held.with_mutex(|mut all| -> Vec<Message> { all.clone() }) }
+}

@@ -1,0 +1,138 @@
+namespace hemo
+
+/// Its jobs write to `done`, so tests can see what really happened, and how often.
+layer WorkApp: App needs { Database } {
+    fn routes(mut _b: http.RouterBuilder) fails { http.RouteConflict } {}
+    fn handle(_context: Context, mut _req: http.Request) -> http.Response { http.Response.status(200) }
+    fn perform(job: Job) fails { Error } {
+        provide { Db } {
+            match job.name {
+                "note" => {
+                    let text = job.input<str>()?
+                    let _ = sql"INSERT INTO done (text) VALUES ($text)".exec() catch { e => fail Error.from_sql(e) }
+                }
+                "greet" => deliver(Message { to: "ada@example.com", subject: "Hi", text: "Attempt ${job.attempt}" })?,
+                "broken" => fail .Internal,
+                _ => fail .NotFound,
+            }
+        }
+    }
+}
+
+fn done_table() -> Vec<Migration> { [Migration { version: 1, name: "done", up: "CREATE TABLE done (text TEXT NOT NULL)", down: "DROP TABLE done" }] }
+
+fn count_of(q: sql.Query) -> i64 needs { sql.Db } fails { sql.Error } { q.scalar<i64>()? }
+
+fn make_due() needs { sql.Db } fails { sql.Error } { let _ = sql"UPDATE hemo_jobs SET run_at = now()".exec()? }
+
+test "jobs: run once, in order, and only if their transaction commits" {
+    provide { TestPlatform } {
+        let url = test_url()?
+        provide { TestDatabase(url, done_table()), WorkApp, Testing, Db } {
+            enqueue("note", "one")?
+            enqueue("note", "two")?
+            enqueue("note", "later", 60)?
+            let undone: Result<(), sql.Error> = try sql.tx(|mut tx: sql.Tx| -> () {
+                provide { sql.InTx(tx.id()) } { enqueue("note", "never") catch { _ => fail sql.Error.Internal } }
+                fail sql.Error.Usage
+            })
+            assert undone is .Err(_)
+            assert hemo.testing.run_jobs()? == 0
+            assert sql"SELECT string_agg(text, ' ' ORDER BY ctid) FROM done".scalar<str>()? == "one two"
+            assert hemo.testing.run_jobs()? == 0
+            assert count_of(sql"SELECT count(*) FROM hemo_jobs")? == 1
+        }
+    }
+}
+
+test "jobs: a failure waits longer each time and is set aside after ten" {
+    provide { TestPlatform } {
+        let url = test_url()?
+        provide { TestDatabase(url, done_table()), WorkApp, Testing, Db } {
+            enqueue("broken", true)?
+            assert hemo.testing.run_jobs()? == 1
+            assert count_of(sql"SELECT round(extract(epoch FROM run_at - now()))::bigint FROM hemo_jobs")? == 10
+            make_due()?
+            assert hemo.testing.run_jobs()? == 1
+            assert count_of(sql"SELECT round(extract(epoch FROM run_at - now()))::bigint FROM hemo_jobs")? == 20
+            for _ in 0..8 { make_due()?; assert hemo.testing.run_jobs()? == 1 }
+            make_due()?
+            assert hemo.testing.run_jobs()? == 0
+            assert count_of(sql"SELECT count(*) FROM hemo_jobs WHERE dead_at IS NOT NULL AND attempts = 10 AND last_error IS NOT NULL")? == 1
+        }
+    }
+}
+
+test "jobs: one whose process died is run by another, and the first can't settle it any more" {
+    provide { TestPlatform } {
+        let url = test_url()?
+        provide { TestDatabase(url, done_table()), WorkApp, Testing, Db } {
+            enqueue("note", "x")?
+            let .Some(lost) = claim("dead process")? else { assert false; return }
+            assert claim("another")? is .None
+            let _ = sql"UPDATE hemo_jobs SET claimed_until = now() - interval '1 second'".exec()?
+            let .Some(again) = claim("another")? else { assert false; return }
+            assert again.id == lost.id && again.attempts == 2
+            settle(lost, "dead process", .None)?
+            assert count_of(sql"SELECT count(*) FROM hemo_jobs")? == 1
+            settle(again, "another", .None)?
+            assert count_of(sql"SELECT count(*) FROM hemo_jobs")? == 0
+        }
+    }
+}
+
+test "schedules: enqueue once when due, however many processes look, and follow changes" {
+    provide { TestPlatform } {
+        let url = test_url()?
+        provide { TestDatabase(url, done_table()), WorkApp, Testing, Db } {
+            // 2026-12-31 10:00 UTC.
+            let now: i64 = 1_798_711_200_000_000_000
+            let daily = [Schedule { name: "note", cron: "0 3 * * *" }]
+            save_schedules(daily, now)?
+            save_schedules(daily, now + 1)?
+            assert sql"SELECT to_char(next_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') FROM hemo_schedules".scalar<str>()? == "2027-01-01 03:00"
+            let _ = sql"UPDATE hemo_schedules SET next_at = now() - interval '3 days'".exec()?
+            enqueue_due(now)?
+            enqueue_due(now)?
+            assert count_of(sql"SELECT count(*) FROM hemo_jobs")? == 1
+            save_schedules([Schedule { name: "note", cron: "*/5 * * * *" }], now)?
+            assert sql"SELECT to_char(next_at AT TIME ZONE 'UTC', 'HH24:MI') FROM hemo_schedules".scalar<str>()? == "10:05"
+            save_schedules([], now)?
+            assert count_of(sql"SELECT count(*) FROM hemo_schedules")? == 0
+            assert next_time("61 * * * *", now) is .None && next_time("0 0 30 2 *", now) is .None
+        }
+    }
+}
+
+test "mail: a job sends it, and bad addresses never reach a server" {
+    provide { TestPlatform } {
+        let url = test_url()?
+        provide { TestDatabase(url, done_table()), WorkApp, Testing, Db } {
+            enqueue("greet", true)?
+            assert hemo.testing.run_jobs()? == 0
+            assert hemo.testing.sent_mail() == [Message { to: "ada@example.com", subject: "Hi", text: "Attempt 1" }]
+            deliver(Message { to: "a@b.c>\r\nRCPT TO:<x@y.z", subject: "Hi", text: "" })?
+            deliver(Message { to: "a@b.c", subject: "Hi\r\nBcc: x@y.z", text: "" })?
+            assert hemo.testing.run_jobs()? == 2
+            assert hemo.testing.sent_mail().len() == 1
+        }
+    }
+}
+
+test "mail: the message is encoded so that nothing in it can end it or add headers" {
+    let m = Message { to: "ada@example.com", subject: "Grüße an alle, die heute mit uns zusammen feiern", text: "Line\r\n.\r\nQUIT\r\n" }
+    let text = compose(m, "app@example.com", "id", "Thu, 31 Dec 2026 10:00:00 +0000")
+    assert text.contains("Subject: =?UTF-8?B?") && text.contains("?=\r\n =?UTF-8?B?") && text.contains("Message-ID: <id@example.com>")
+    assert !text.contains("QUIT") && text.contains("TGluZQ0KLg0KUVVJVA0K")
+    for line in text.split("\r\n") { assert line.len() <= 78 }
+    assert header_text("Plain subject") == "Plain subject"
+}
+
+test "mail: SMTP_URL is read strictly" {
+    let .Some(s) = parse_smtp("smtp://ada%40example.com:p%3Aw@mail.example.com:2525/") else { assert false; return }
+    assert s.user == "ada@example.com" && s.password.expose() == "p:w" && s.host == "mail.example.com" && s.port == 2_525 && !s.implicit_tls
+    let .Some(t) = parse_smtp("smtps://mail.example.com") else { assert false; return }
+    assert t.implicit_tls && t.port == 465 && t.user.is_empty()
+    for bad in ["http://x", "smtp://", "smtp://a@b", "smtp://a:b@c@d", "smtp://h:0", "smtp://h:70000", "smtp://h:x"] { assert parse_smtp(bad) is .None }
+    assert reply_line("250-SIZE") == .Some((250, false)) && reply_line("250 ok") == .Some((250, true)) && reply_line("hi") is .None
+}

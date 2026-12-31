@@ -28,7 +28,7 @@ priv fn db_command(verb: str, settings: Settings, migrations: [Migration]) -> u8
 priv fn schema_command(verb: str, migrations: [Migration]) needs { sql.Db, std.sys.Stdio } fails { sql.Error } {
     match verb {
         "migrate" => {
-            install_observe()?
+            install_tables()?
             say("${migrate(migrations)?} migrations applied")
         }
         "rollback" => match rollback(migrations)? { .Some(name) => say("rolled back $name"), .None => say("nothing to roll back") },

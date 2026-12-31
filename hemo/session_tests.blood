@@ -121,7 +121,7 @@ test "production cookies need HTTPS and belong to one host" {
     provide { TestPlatform } {
         let url = test_url()?
         provide { TestDatabase(url, tables()), DoorApp, Testing } {
-            provide { Boot.Of(.Production, 1), Edge } {
+            provide { Boot.Of(.Production, 1, "https://app.test"), Edge } {
                 let set = hemo.testing.call(http.TestReq.post("/in/1")).header("Set-Cookie") ?? ""
                 assert set.starts_with("__Host-session=") && set.contains("Secure")
             }

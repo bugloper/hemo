@@ -2,13 +2,15 @@
 namespace hemo
 
 /// Facts about the request being handled.
-@derive(Copy)
 pub struct Context {
     /// Unguessable per-process part of every request id.
     priv boot_id: u64,
     priv number: u64,
     priv env: Env,
+    /// `APP_URL`.
+    priv url: str,
 }
+
 
 /// The id sent to the client as `X-Request-Id` and written on the request's log line.
 pub fn Context.request_id(c: Context) -> str {
@@ -24,15 +26,22 @@ pub shareable service App {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict }
     /// Builds the request scope and answers one matched request.
     fn handle(context: Context, mut req: http.Request) -> http.Response
+    /// Does the work that `hemo.enqueue` saved. It also runs on many threads at once.
+    fn perform(_job: Job) fails { Error } { fail .NotFound }
+    /// Jobs to enqueue at set times.
+    fn schedules() -> Vec<Schedule> { [] }
 }
 
 /// The current request, for controllers and anything they call.
 pub service Current {
     fn request_id() -> str
     fn env() -> Env
+    /// A link to `path` on this app, for emails. It comes from `APP_URL`, because what a request says about its own address can be forged.
+    fn link(path: str) -> str
 }
 
 pub layer Current.Of(context: Context): Current {
     fn request_id() -> str { context.request_id() }
     fn env() -> Env { context.env }
+    fn link(path: str) -> str { "${context.url}$path" }
 }

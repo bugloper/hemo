@@ -1,9 +1,9 @@
 /// The real world, for `main`.
 namespace hemo
 
-/// Threads, TLS and cryptography. Password hashing and Postgres logins use AWS-LC and the reference
-/// Argon2 code; Blood's bindings to them, and its own TLS, are unaudited. Provide `std.sys.Host` before it and `hemo.Logs` after it.
-pub layer Platform = { std.tasks.PoolTasks, crypto.awslc.Sys, crypto.awslc.Live, tls.Unaudited, Secrets.Live, Recorder.Live }
+/// Threads, TLS and cryptography. All of it runs on AWS-LC and the reference Argon2 code; Blood's
+/// bindings to them are unaudited. Provide `std.sys.Host` before it and `hemo.Logs` after it.
+pub layer Platform = { std.tasks.PoolTasks, crypto.awslc.Sys, crypto.awslc.Live, tls.awslc.Sys, tls.awslc.Live, Secrets.Live, Recorder.Live }
 
 /// Logs to stderr at `Info` and above: JSON lines when `HEMO_ENV` is `production`, else text.
 pub layer Logs(settings: Settings): std.Log needs { Recorder, std.sys.Stdio, std.sys.Clock } {

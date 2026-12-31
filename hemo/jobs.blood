@@ -1,0 +1,229 @@
+/// Work done after the response, saved in Postgres so that a crash can't lose it.
+namespace hemo
+
+/// A job that keeps failing is tried this many times, over about three hours, and then set aside.
+priv const MAX_ATTEMPTS_OF_A_JOB: i64 = 10
+/// A running job is claimed for this long at a time. If its process dies, another picks it up after that.
+priv const CLAIM_SECONDS: i64 = 60
+/// Jobs hemo runs itself.
+priv const MAIL_JOB: str = "hemo.mail"
+
+/// One attempt at a piece of work. A job can run more than once, for example when the server stops
+/// just after finishing it, so running it twice must do no harm.
+pub struct Job {
+    pub id: i64,
+    pub name: str,
+    /// 1 the first time.
+    pub attempt: i64,
+    priv input: str,
+    priv context: Context,
+}
+
+/// What `enqueue` was given.
+pub fn Job.input<T: std.Json>(j: Job) -> T fails { Error } { std.json.decode<T>(j.input) catch { _ => fail .Invalid } }
+
+/// For `hemo.Current.Of`, as in a request.
+pub fn Job.context(j: Job) -> Context { j.context.clone() }
+
+/// Enqueues the job `name`, with no input, at the times `cron` names, in UTC: `0 3 * * *` is every
+/// day at 03:00. If the server was off at that time, it runs once when it is back.
+@derive(Eq, Show)
+pub struct Schedule { pub name: str, pub cron: str }
+
+/// Saves a job for `App.perform`. In a transaction, it only exists if the transaction commits.
+/// `wait_seconds` delays it.
+pub fn enqueue<T: std.Json>(name: str, input: T, wait_seconds: i64 = 0) needs { sql.Db } fails { Error } {
+    let text = std.json.encode(input)
+    let _ = sql"INSERT INTO hemo_jobs (name, input, run_at) VALUES ($name, $text, now() + $wait_seconds * interval '1 second')".exec() catch { e => fail Error.from_sql(e) }
+}
+
+/// Sends an email soon, through a job. A slow or broken mail server then doesn't hold up the
+/// request, and the mail isn't lost.
+pub fn deliver(message: Message) needs { sql.Db } fails { Error } { enqueue(MAIL_JOB, message)? }
+
+/// Every hemo table for jobs.
+priv const JOB_TABLES: str = """
+    CREATE TABLE IF NOT EXISTS hemo_jobs (
+        id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        name TEXT NOT NULL,
+        input TEXT NOT NULL,
+        attempts BIGINT NOT NULL DEFAULT 0,
+        run_at TIMESTAMPTZ NOT NULL,
+        claimed_by TEXT,
+        claimed_until TIMESTAMPTZ,
+        last_error TEXT,
+        dead_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    CREATE INDEX IF NOT EXISTS hemo_jobs_due ON hemo_jobs (run_at, id) WHERE dead_at IS NULL;
+    CREATE TABLE IF NOT EXISTS hemo_schedules (
+        name TEXT PRIMARY KEY,
+        cron TEXT NOT NULL,
+        next_at TIMESTAMPTZ NOT NULL
+    );
+    """
+
+@derive(sql.Row, Eq, Show)
+priv struct Claimed { priv id: i64, priv name: str, priv input: str, priv attempts: i64 }
+
+/// Takes the oldest job that is due, if there is one. Processes that ask together get different jobs.
+priv fn claim(by: str) -> Option<Claimed> needs { sql.Db } fails { sql.Error } {
+    let got = sql"""
+        UPDATE hemo_jobs SET attempts = attempts + 1, claimed_by = $by, claimed_until = now() + $CLAIM_SECONDS * interval '1 second'
+        WHERE id = (
+            SELECT id FROM hemo_jobs WHERE dead_at IS NULL AND run_at <= now() AND (claimed_until IS NULL OR claimed_until < now())
+            ORDER BY run_at, id LIMIT 1 FOR UPDATE SKIP LOCKED
+        )
+        RETURNING id, name, input, attempts
+        """.query_as<Claimed>()?
+    if got.is_empty() { .None } else { .Some(got[0].clone()) }
+}
+
+/// Extends the claim on a job that is still running.
+priv fn keep_claim(id: i64, by: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE hemo_jobs SET claimed_until = now() + $CLAIM_SECONDS * interval '1 second' WHERE id = $id AND claimed_by = $by".exec()?
+}
+
+/// Records how an attempt ended, unless someone else has the job by now. The next try waits
+/// 10 seconds, then 20, 40 and so on, an hour at most.
+priv fn settle(c: Claimed, by: str, failure: Option<str>) needs { sql.Db } fails { sql.Error } {
+    let id = c.id
+    let attempts = c.attempts
+    let _ = match failure {
+        .None => sql"DELETE FROM hemo_jobs WHERE id = $id AND claimed_by = $by AND attempts = $attempts".exec()?,
+        .Some(why) => sql"""
+            UPDATE hemo_jobs SET claimed_by = NULL, claimed_until = NULL, last_error = $why,
+                run_at = now() + least(3600, 10 * power(2, attempts - 1)) * interval '1 second',
+                dead_at = CASE WHEN attempts >= $MAX_ATTEMPTS_OF_A_JOB THEN now() END
+            WHERE id = $id AND claimed_by = $by AND attempts = $attempts
+            """.exec()?,
+    }
+}
+
+/// Runs one attempt and says why it failed.
+priv fn attempt(c: Claimed, boot_id: u64, env: Env, url: str) -> Option<str> needs { App, Database, Mail, Recorder, std.Log, std.sys.Clock } {
+    if c.attempts > MAX_ATTEMPTS_OF_A_JOB { return .Some("the server stopped each time it ran this job") }
+    let started = std.sys.Clock.now()
+    Recorder.begin()
+    // Job ids and request numbers both count up from 1, so the top bit keeps them apart.
+    let context = Context { boot_id, number: c.id.to_u64() | 0x8000_0000_0000_0000, env, url: url.clone() }
+    let id = context.request_id()
+    let job = Job { id: c.id, name: c.name.clone(), attempt: c.attempts, input: c.input.clone(), context }
+    let failure: Option<str> = if job.name == MAIL_JOB {
+        match try Mail.send(job.input<Message>() ?? Message { to: "", subject: "", text: "" }) { .Ok(_) => .None, .Err(e) => .Some("$e") }
+    } else {
+        match try App.perform(job) { .Ok(_) => .None, .Err(e) => .Some("$e") }
+    }
+    if failure is .Some(why) {
+        let last = c.attempts >= MAX_ATTEMPTS_OF_A_JOB
+        std.Log.log(.Error, "hemo.job", if last { "job failed and won't be tried again" } else { "job failed" }, [.Str("job", c.name), .Int("id", c.id), .Int("attempt", c.attempts), .Str("error", why)])
+    }
+    let us = std.sys.Clock.now().wrapping_sub(started) / 1000
+    Recorder.finish(id, "JOB", c.name, if failure is .Some(_) { 500 } else { 200 }, us)
+    std.Log.log(.Info, "hemo.job", "job", [.Str("job", c.name), .Int("id", c.id), .Uint("us", us), .Str("request_id", id)])
+    failure
+}
+
+/// Runs one job if any is due.
+priv fn run_one(by: str, boot_id: u64, env: Env, url: str, running: std.sync.Shared<std.sync.Atomic<i64>>) -> bool needs { App, Database, Mail, Recorder, std.Log, std.sys.Clock } fails { sql.Error } {
+    let .Some(c) = provide { Db } { claim(by)? } else { return false }
+    running.with(|a| a.store(c.id, .Release))
+    let failure = attempt(c, boot_id, env, url)
+    running.with(|a| a.store(0, .Release))
+    provide { Db } { settle(c, by, failure)? }
+    true
+}
+
+/// Runs jobs until cancelled, looking for new ones once a second. The job in progress finishes first.
+priv fn keep_working(by: str, boot_id: u64, env: Env, url: str) needs { App, Database, Mail, Recorder, std.Log, std.sys.Clock, std.tasks.Tasks } {
+    let running = std.sync.Shared.new_atomic<i64>(0)
+    defer std.sync.Shared.release_atomic<i64>(move running)
+    scope {
+        let token = std.tasks.scope_token()
+        let keeper = fork { keep_claims(by, running) }
+        defer std.tasks.Task.cancel(move keeper)
+        let failing = false
+        while !token.is_cancelled() {
+            match try run_one(by, boot_id, env, url, running) {
+                .Ok(ran) => { failing = false; if ran { continue } }
+                .Err(e) => {
+                    let error = "$e"
+                    if !failing { std.Log.warn("hemo.jobs can't run; has `db migrate` run?", [.Str("error", error)]) }
+                    failing = true
+                }
+            }
+            for _ in 0..20 { if !token.is_cancelled() { std.sys.Clock.sleep(std.time.millis(50)) } }
+        }
+    }
+}
+
+/// Runs `count` workers until cancelled.
+priv fn work_all(count: u64, by: str, boot_id: u64, env: Env, url: str) needs { App, Database, Mail, Recorder, std.Log, std.sys.Clock, std.tasks.Tasks } {
+    if count == 0 { return }
+    scope {
+        let one = fork { keep_working(by, boot_id, env, url) }
+        defer std.tasks.Task.join_ok(move one)
+        work_all(count - 1, by, boot_id, env, url)
+    }
+}
+
+priv fn keep_claims(by: str, running: std.sync.Shared<std.sync.Atomic<i64>>) needs { Database, std.sys.Clock, std.tasks.Tasks } {
+    scope {
+        let token = std.tasks.scope_token()
+        while !token.is_cancelled() {
+            for _ in 0..300 { if !token.is_cancelled() { std.sys.Clock.sleep(std.time.millis(50)) } }
+            let id = running.with(|a| a.load(.Acquire))
+            if id != 0 && !token.is_cancelled() { provide { Db } { keep_claim(id, by) ?? () } }
+        }
+    }
+}
+
+priv fn next_time(cron: str, after: i64) -> Option<Time> {
+    let parsed = schedule.CronSchedule.parse(cron) catch { _ => return .None }
+    match parsed.next_after_utc(after) { .Some(ns) => .Some(Time { at: std.time.Timestamp { ns } }), .None => .None }
+}
+
+/// Remembers when each schedule is next due. Schedules that are gone, or whose times changed, are updated.
+priv fn save_schedules(all: [Schedule], now: i64) needs { sql.Db } fails { sql.Error } {
+    let names = std.json.encode([s.name.clone() for s in all])
+    let _ = sql"DELETE FROM hemo_schedules WHERE name NOT IN (SELECT jsonb_array_elements_text(CAST($names::text AS jsonb)))".exec()?
+    for s in all {
+        let .Some(at) = next_time(s.cron, now) else { continue }
+        let _ = sql"""
+            INSERT INTO hemo_schedules AS h (name, cron, next_at) VALUES (${s.name}, ${s.cron}, $at)
+            ON CONFLICT (name) DO UPDATE SET cron = EXCLUDED.cron, next_at = EXCLUDED.next_at WHERE h.cron <> EXCLUDED.cron
+            """.exec()?
+    }
+}
+
+@derive(sql.Row)
+priv struct Due { priv name: str, priv cron: str }
+
+/// Enqueues whatever is due. Processes that look at the same time enqueue it once.
+priv fn enqueue_due(now: i64) needs { sql.Db } fails { sql.Error } {
+    sql.tx(|mut tx: sql.Tx| -> () {
+        provide { sql.InTx(tx.id()) } {
+            for d in sql"SELECT name, cron FROM hemo_schedules WHERE next_at <= now() FOR UPDATE SKIP LOCKED".query_as<Due>()? {
+                let .Some(at) = next_time(d.cron, now) else { continue }
+                let _ = sql"UPDATE hemo_schedules SET next_at = $at WHERE name = ${d.name}".exec()?
+                let _ = sql"INSERT INTO hemo_jobs (name, input, run_at) VALUES (${d.name}, 'null', now())".exec()?
+            }
+        }
+    })?
+}
+
+/// Watches the clock until cancelled.
+priv fn keep_schedule(all: Vec<Schedule>) needs { Database, std.sys.Clock, std.tasks.Tasks } {
+    let saved = false
+    scope {
+        let token = std.tasks.scope_token()
+        while !token.is_cancelled() {
+            provide { Db } {
+                let now = std.time.wall_ns()
+                if !saved { saved = (try save_schedules(all, now)) is .Ok(_) }
+                if saved { enqueue_due(now) ?? () }
+            }
+            for _ in 0..20 { if !token.is_cancelled() { std.sys.Clock.sleep(std.time.millis(50)) } }
+        }
+    }
+}

@@ -13,18 +13,22 @@ pub layer Readiness.Always: Readiness { fn ready() -> bool { true } }
 pub service Boot {
     fn env() -> Env
     fn id() -> u64
+    /// `APP_URL`.
+    fn url() -> str
 }
-pub layer Boot.Of(env: Env, id: u64): Boot {
+pub layer Boot.Of(env: Env, id: u64, url: str): Boot {
     fn env() -> Env { env }
     fn id() -> u64 { id }
+    fn url() -> str { url.clone() }
 }
 pub layer Boot.Test: Boot {
     fn env() -> Env { .Test }
     fn id() -> u64 { 1 }
+    fn url() -> str { "http://app.test" }
 }
 
-priv fn context_of(boot_id: u64, env: Env, meta: http.RequestMeta) -> Context {
-    Context { boot_id, number: meta.request_id, env }
+priv fn context_of(boot_id: u64, env: Env, url: str, meta: http.RequestMeta) -> Context {
+    Context { boot_id, number: meta.request_id, env, url: url.clone() }
 }
 
 /// Whether a browser sent this request from another site's page. Such a request carries the user's
@@ -56,11 +60,11 @@ pub fn method_name(m: http.Method) -> str {
 
 /// Runs the application and writes one log line. The query string is left out because it often
 /// carries secrets.
-priv fn answer(boot_id: u64, env: Env, meta: http.RequestMeta, mut req: http.Request) -> http.Response needs { App, Recorder, std.Log, std.sys.Clock } {
+priv fn answer(boot_id: u64, env: Env, url: str, meta: http.RequestMeta, mut req: http.Request) -> http.Response needs { App, Recorder, std.Log, std.sys.Clock } {
     let started = std.sys.Clock.now()
     let route: str = if req.pattern.is_empty() { "(no route)" } else { req.pattern.clone() }
     Recorder.begin()
-    let context = context_of(boot_id, env, meta)
+    let context = context_of(boot_id, env, url, meta)
     let response = if req.match_status == 405 {
         http.Response.status_problem(405).with_header("Allow", req.allow)
     } else if req.match_status == 404 || req.route_id == http.NO_ROUTE {
@@ -109,7 +113,7 @@ pub layer Edge: http.Exchange needs { App, Boot, Readiness, Console, Recorder, s
             UP_ID => http.Response.text(200, "ok"),
             READY_ID => if Readiness.ready() { http.Response.text(200, "ready") } else { http.Response.text(503, "not ready") },
             METRICS_ID => Console.admit(req) ?? metrics_response(),
-            _ => answer(Boot.id(), Boot.env(), meta, mut req),
+            _ => answer(Boot.id(), Boot.env(), Boot.url(), meta, mut req),
         })
     }
 
@@ -117,7 +121,7 @@ pub layer Edge: http.Exchange needs { App, Boot, Readiness, Console, Recorder, s
         // `answer` has already set the id on anything it logged. A failure without one was refused
         // by the server itself (overload, body too large, bad request), so it is logged here.
         if head.header("X-Request-Id") is .None {
-            let id = context_of(Boot.id(), Boot.env(), meta).request_id()
+            let id = context_of(Boot.id(), Boot.env(), Boot.url(), meta).request_id()
             if head.status >= 400 {
                 if meta.route_id < UP_ID || meta.route_id == http.NO_ROUTE { Recorder.refused() }
                 std.Log.log(.Warn, "hemo.request", "refused before reaching the app", [

@@ -5,7 +5,7 @@ namespace hemo
 priv const KEEP_DAYS: i64 = 7
 
 /// Creates or updates hemo's own tables. `db migrate` runs it, and running it again is harmless.
-pub fn install_observe() needs { sql.Db } fails { sql.Error } {
+pub fn install_tables() needs { sql.Db } fails { sql.Error } {
     sql.exec_script("""
         SELECT pg_advisory_xact_lock($MIGRATION_LOCK);
         CREATE TABLE IF NOT EXISTS hemo_requests (
@@ -50,6 +50,7 @@ pub fn install_observe() needs { sql.Db } fails { sql.Error } {
             started_at TIMESTAMPTZ NOT NULL DEFAULT now(),
             seen_at TIMESTAMPTZ NOT NULL DEFAULT now()
         );
+        $JOB_TABLES
         """)?
 }
 
