@@ -1,0 +1,245 @@
+#!/bin/bash
+# Runs on the server, as root, for `hemo deploy` and the commands beside it. A deploy happens
+# entirely in here, so a lost connection can't leave it half done.
+set -euo pipefail
+umask 077
+
+app=$1 command=$2
+shift 2
+[[ $app =~ ^[a-z][a-z0-9_]*$ ]] || { echo "bad app name" >&2; exit 2; }
+home=/srv/$app env=/etc/hemo/$app.env backup_env=/etc/hemo/$app.backup.env address=/etc/caddy/hemo/$app.address
+
+# Output may go to a connection that is gone, which must not stop a deploy.
+trap '' HUP PIPE
+say() { echo "$*" 2>/dev/null || true; }
+fresh=
+die() {
+    # A release that never served isn't kept, so `rollback` can't choose it.
+    [ -z "$fresh" ] || rm -rf "${home:?}/releases/$fresh"
+    echo "hemo-release: $*" >&2 || true
+    exit 1
+}
+
+lock() { exec 9>"/run/hemo-$app.lock"; flock -n 9 || die "another deploy is running"; }
+lock_backup() { exec 8>"/run/hemo-$app-backup.lock"; flock -n 8 || die "a backup is running"; }
+# A release runs in one of two slots, 127.0.0.2 or 127.0.0.3, always on port 3000.
+active_slot() { cat "$home/active" 2>/dev/null || true; }
+release_on() { basename "$(readlink "$home/slots/$1" 2>/dev/null)" 2>/dev/null || true; }
+check_id() { [[ $1 =~ ^[0-9]{14}-[0-9a-f]{7,40}$ ]] || die "bad release id"; }
+
+wait_until_ready() { # slot
+    local good=0
+    for _ in $(seq 60); do
+        if curl -fsS -m 2 -o /dev/null "http://$1:3000/ready" 2>/dev/null; then good=$((good + 1)); else good=0; fi
+        [ "$good" -ge 3 ] && return 0
+        # Restarted already: it crashes on start, so waiting longer won't help.
+        [ "$(systemctl show -P NRestarts "$app@$1")" -gt 1 ] && return 1
+        sleep 0.5
+    done
+    return 1
+}
+
+# Caddy reads this file for every request. Renaming makes the change atomic.
+send_traffic_to() { # slot
+    printf %s "$1" > "$address.new"
+    chmod 644 "$address.new"
+    mv "$address.new" "$address"
+}
+
+activate() { # release id
+    local id=$1 old new began
+    old=$(active_slot)
+    new=127.0.0.2; [ "$old" = 127.0.0.2 ] && new=127.0.0.3
+    systemctl stop "$app@$new"
+    systemctl reset-failed "$app@$new" 2>/dev/null || true
+    ln -sfn "$home/releases/$id" "$home/slots/$new"
+    say "starting $id on $new"
+    began=$(date +%s)
+    systemctl start "$app@$new"
+    if ! wait_until_ready "$new"; then
+        systemctl stop "$app@$new"
+        say "its last output:"
+        journalctl -t "$app-$new" --since "@$began" -n 15 -o cat --no-pager 2>/dev/null || true
+        die "$id did not become ready; the previous release is still serving"
+    fi
+
+    send_traffic_to "$new"
+    if ! curl -fsS -m 5 -o /dev/null http://127.0.0.1:2080/ready; then
+        [ -z "$old" ] || send_traffic_to "$old"
+        systemctl stop "$app@$new"
+        die "the web server could not switch to $id; the previous release is still serving"
+    fi
+    fresh=
+    echo "$new" > "$home/active"
+    systemctl enable -q "$app@$new"
+    echo "$(date -u +%FT%TZ) $id" >> "$home/history"
+    say "serving $id"
+
+    if [ -n "$old" ]; then
+        systemctl disable -q "$app@$old"
+        # Requests Caddy already sent to the old release; stopping it then drains the rest.
+        sleep 2
+        systemctl stop "$app@$old"
+    fi
+    remove_old
+}
+
+remove_old() {
+    local serving
+    serving=$(release_on "$(active_slot)")
+    ls -1 "$home/releases" | sort -r | tail -n +6 | while read -r id; do
+        [ "$id" = "$serving" ] || rm -rf "${home:?}/releases/$id"
+    done
+}
+
+# Reads one value, without showing it when typed at a terminal.
+read_secret() {
+    local value
+    if [ -t 0 ]; then read -rsp "Value (not shown): " value; echo >&2; else IFS= read -r value || [ -n "$value" ]; fi
+    [ -n "$value" ] || die "the value is empty; nothing was changed"
+    value=${value//\\/\\\\}
+    printf '%s' "${value//\"/\\\"}"
+}
+
+set_line() { # file, name, escaped value
+    touch "$1"
+    { grep -v "^$2=" "$1" || true; printf '%s="%s"\n' "$2" "$3"; } > "$1.new"
+    mv "$1.new" "$1"
+}
+
+latest_dump() { ls -1 /var/backups/hemo/"$app"-*.dump 2>/dev/null | sort | tail -n 1 || true; }
+
+# Runs restic with the settings from `hemo setup` and the secrets set with `--backup`.
+in_restic() {
+    systemd-run --quiet --pipe --wait --collect -p EnvironmentFile="/etc/hemo/$app.backup.conf" -p EnvironmentFile="$backup_env" \
+        -p Environment=HOME=/root -- restic "$@"
+}
+
+case $command in
+    init)
+        touch "$env" "$backup_env"
+        if ! grep -q '^DATABASE_URL=' "$env"; then
+            password=$(openssl rand -hex 24)
+            runuser -u postgres -- psql -qX -v ON_ERROR_STOP=1 <<SQL
+SELECT 'CREATE ROLE "$app" LOGIN' WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '$app') \gexec
+ALTER ROLE "$app" PASSWORD '$password';
+SELECT 'CREATE DATABASE "$app" OWNER "$app"' WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = '$app') \gexec
+REVOKE CONNECT ON DATABASE "$app" FROM PUBLIC;
+SQL
+            set_line "$env" DATABASE_URL "postgres://$app:$password@127.0.0.1:5432/$app?sslmode=disable"
+            say "created the database"
+        fi
+        ;;
+    system)
+        case $(uname -m) in
+            aarch64) echo arm64 ;;
+            x86_64)
+                grep -qw avx2 /proc/cpuinfo && grep -qw bmi2 /proc/cpuinfo || die "this server's processor is too old: Blood's x64 programs need AVX2 and BMI2"
+                echo x64 ;;
+            *) die "no build for $(uname -m)" ;;
+        esac
+        ;;
+    deploy) # id, sha256, uploaded file
+        id=$1 sum=$2 upload=$3
+        check_id "$id"
+        lock
+        [ "$(df --output=avail -m "$home" | tail -n 1)" -gt 500 ] || die "less than 500 MB of disk space is left"
+        if [ ! -e "$home/releases/$id" ]; then
+            mkdir "$home/releases/.$id" 2>/dev/null || true
+            install -m 755 "$upload" "$home/releases/.$id/app"
+            if ! echo "$sum  $home/releases/.$id/app" | sha256sum -c --quiet; then
+                rm -rf "$home/releases/.$id"
+                die "the upload is damaged"
+            fi
+            chmod 755 "$home/releases/.$id"
+            mv "$home/releases/.$id" "$home/releases/$id"
+            fresh=$id
+        fi
+        rm -f "$upload"
+        say "migrating the database"
+        systemd-run --quiet --pipe --wait --collect -p User="$app" -p EnvironmentFile="$env" -p Environment=HEMO_ENV=production \
+            -p NoNewPrivileges=yes -p ProtectSystem=strict -p ProtectHome=yes -p PrivateTmp=yes \
+            "$home/releases/$id/app" db migrate || die "the migration failed; the previous release is still serving"
+        activate "$id"
+        ;;
+    rollback) # [id]
+        lock
+        serving=$(release_on "$(active_slot)")
+        id=${1:-$(awk -v now="$serving" '$2 != now { last = $2 } END { print last }' "$home/history" 2>/dev/null || true)}
+        [ -n "$id" ] || die "there is no earlier release"
+        check_id "$id"
+        [ -x "$home/releases/$id/app" ] || die "$id is no longer on the server"
+        [ "$id" != "$serving" ] || die "$id is already serving"
+        activate "$id"
+        say "database migrations were not undone"
+        ;;
+    restart)
+        lock
+        serving=$(release_on "$(active_slot)")
+        [ -n "$serving" ] || die "nothing is deployed"
+        activate "$serving"
+        ;;
+    status)
+        slot=$(active_slot)
+        [ -n "$slot" ] || { echo "nothing is deployed"; exit 0; }
+        echo "serving   $(release_on "$slot")"
+        echo "service   $(systemctl is-active "$app@$slot" || true), restarted $(systemctl show -P NRestarts "$app@$slot") times"
+        echo "ready     $(curl -fsS -m 3 -o /dev/null "http://$slot:3000/ready" 2>/dev/null && echo yes || echo no)"
+        dump=$(latest_dump)
+        echo "backup    ${dump:+$(date -u -r "$dump" +%FT%TZ)}${dump:-none yet}"
+        echo "disk      $(df --output=pcent / | tail -n 1 | tr -d ' ') used"
+        echo "releases  (newest last)"
+        ls -1 "$home/releases" | sed 's/^/          /'
+        ;;
+    logs) # [-f]
+        if [ "${1:-}" = -f ]; then trap - HUP PIPE; exec journalctl -t "$app-127.0.0.2" -t "$app-127.0.0.3" -n 50 -o cat -f; fi
+        journalctl -t "$app-127.0.0.2" -t "$app-127.0.0.3" -n 200 -o cat --no-pager
+        ;;
+    secret-set) # app|backup, name
+        [[ $2 =~ ^[A-Z][A-Z0-9_]*$ ]] || die "a name has only capital letters, digits and _"
+        file=$env; [ "$1" = backup ] && file=$backup_env
+        value=$(read_secret)
+        set_line "$file" "$2" "$value"
+        say "$2 is set"
+        ;;
+    secret-list)
+        sed 's/=.*//; s/^/app     /' "$env"
+        sed 's/=.*//; s/^/backup  /' "$backup_env"
+        ;;
+    backup)
+        lock_backup
+        . "/etc/hemo/$app.backup.conf"
+        file=/var/backups/hemo/$app-$(date -u +%Y%m%d%H%M%S).dump
+        runuser -u postgres -- pg_dump -Fc "$app" > "$file.part"
+        mv "$file.part" "$file"
+        find /var/backups/hemo -name "$app-*.dump" -mtime "+$KEEP_DAYS" -delete
+        say "saved $file"
+        if [ -z "$RESTIC_REPOSITORY" ]; then say "no backup destination is set, so this copy is lost if the server is"; exit 0; fi
+        grep -q '^RESTIC_PASSWORD=' "$backup_env" || die "RESTIC_PASSWORD is not set, so nothing was copied to $RESTIC_REPOSITORY"
+        in_restic cat config >/dev/null 2>&1 || in_restic init
+        in_restic backup --quiet --tag "$app" --host "$app" "$file"
+        in_restic forget --quiet --tag "$app" --group-by tags --keep-daily "$KEEP_DAYS" --prune
+        say "copied to $RESTIC_REPOSITORY"
+        ;;
+    backup-check)
+        . "/etc/hemo/$app.backup.conf"
+        work=$(mktemp -d)
+        check=${app}_backup_check
+        trap 'rm -rf "$work"; runuser -u postgres -- dropdb --if-exists "$check" 2>/dev/null' EXIT
+        if [ -n "$RESTIC_REPOSITORY" ]; then
+            in_restic restore latest --quiet --tag "$app" --target "$work"
+            dump=$(find "$work" -name '*.dump' | head -n 1)
+        else
+            dump=$(latest_dump)
+        fi
+        [ -n "$dump" ] || die "there is no backup yet"
+        runuser -u postgres -- dropdb --if-exists "$check" 2>/dev/null
+        runuser -u postgres -- createdb "$check"
+        runuser -u postgres -- pg_restore --no-owner --exit-on-error -d "$check" < "$dump"
+        say "restored $(basename "$dump") into a temporary database:"
+        runuser -u postgres -- psql -qAtX -F ' rows in ' -d "$check" <<'SQL'
+SELECT format('SELECT count(*), %L FROM %I.%I', relname, schemaname, relname) FROM pg_stat_user_tables ORDER BY relname \gexec
+SQL
+        ;;
+    *) echo "unknown command $command" >&2; exit 2 ;;
+esac

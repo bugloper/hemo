@@ -16,5 +16,6 @@
 - Accounts: `hemo generate auth`, `hemo.Secrets`, sessions, `hemo.require_user`, `hemo.authorize` and a limit on password attempts.
 - State-changing requests from other sites are refused with 403.
 - `hemo.Error.TooMany` (429).
+- Deployment to an Ubuntu 24.04 server: `hemo setup`, `deploy`, `rollback`, `restart`, `status`, `logs`, `secrets` and `backup`.
 - Built-in observability: `/hemo` dashboard, issues, `/metrics` and `HEMO_OBSERVE_TOKEN`. Run `hemo db migrate` to create its tables.
 - `hemo new`, `generate controller`, `server`, `routes` and `test`.

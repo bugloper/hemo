@@ -162,6 +162,33 @@ Read from the environment, then `.env`, then these defaults:
 | `HEMO_OBSERVE_TOKEN` | none | Password for `/hemo` and `/metrics` |
 | `HEMO_DRAIN_MS` | `10000` | How long open requests get at shutdown |
 
+## Deploying
+
+You need a server with Ubuntu 24.04 that your SSH key can log in to, and a domain that points to it. One server runs one app.
+
+```sh
+hemo generate server production 203.0.113.10 example.com    # writes infra/production.toml
+hemo setup production                                       # asks before it changes anything
+hemo deploy production
+```
+
+**Setup** installs Caddy (HTTPS certificates are automatic), Postgres, a firewall and nightly backups. It creates the user `hemo`, checks that it can log in, and only then turns off password and root logins. Use `--as ubuntu` if you can't log in as root. Running it again is safe, and `--check` shows what it would change.
+
+**Deploy** runs your tests, builds the last commit for Linux on your own machine (Docker isn't needed), and starts it beside the running version. Traffic moves only once the new version is ready. If anything fails before that, the old version keeps serving. Migrations run first, so the old version must be able to work with the new tables for a few seconds.
+
+| Command | Does |
+|---|---|
+| `hemo rollback production` | Goes back to the previous release. Migrations are not undone |
+| `hemo status production`, `hemo logs production -f` | Shows what is running |
+| `hemo secrets set production NAME` | Asks for a value and stores it only on the server. `hemo restart production` applies it |
+| `hemo backup run production`, `hemo backup check production` | Backs up now; restores the last backup into a temporary database to prove that it works |
+
+**Backups stay on the server, and are lost with it, until you set `backup.destination`** and its `RESTIC_PASSWORD`. Keep that password somewhere else as well: without it the backups can't be read.
+
+The first run downloads Ansible and Zig into `~/.hemo/tools`, about 520 MB. x64 servers need a processor with AVX2 (most since 2013).
+
+Whoever has an SSH key for the `hemo` user has full control of the server. A basic setup like this doesn't make a server secure, and Blood's own documentation says not to use it in production yet.
+
 ## Running a build
 
 `blood build --release -o bin/app`, then run `bin/app`. It drains on SIGINT and SIGTERM. Point health checks at `/up` (process is running) and `/ready` (accepting traffic). `/ready` answers 503 until the database has answered once. Put a TLS proxy and a supervisor in front: an out-of-bounds index in a controller ends the whole process.

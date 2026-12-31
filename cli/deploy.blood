@@ -1,0 +1,183 @@
+/// Setting up a server and releasing to it. The steps themselves run on the server, in
+/// `deploy/server.yml` and `deploy/hemo-release`.
+namespace hemo_cli
+
+priv const STATE: str = "infra/.state"
+
+/// `infra/ENVIRONMENT.toml`.
+@derive(config.Config)
+pub struct Target {
+    pub app: str,
+    @config.Config(key: "server.host")
+    pub host: str,
+    @config.Config(key: "server.ssh_port")
+    pub ssh_port: u16 = 22,
+    @config.Config(key: "web.domain")
+    pub domain: str,
+    /// Where restic copies backups, such as `s3:s3.amazonaws.com/bucket`. Empty keeps them on the server.
+    @config.Config(key: "backup.destination")
+    pub destination: str = "",
+    @config.Config(key: "backup.keep_days")
+    pub keep_days: u64 = 14,
+}
+
+priv const TARGET_KEYS: [str; 6] = ["app", "server.host", "server.ssh_port", "web.domain", "backup.destination", "backup.keep_days"]
+
+/// Whether `text` starts with a letter or digit and has only those and `extra` characters. These
+/// values reach other programs, so nothing that could mean something to a shell gets through.
+priv fn is_plain(text: str, extra: str) -> bool {
+    let first = true
+    for c in text.chars() {
+        let letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+        let allowed = letter
+        if !first { for e in extra.chars() { if e == c { allowed = true } } }
+        if !allowed { return false }
+        first = false
+    }
+    !first
+}
+
+/// Parses and checks one environment's file.
+pub fn parse_target(text: str, path: str) -> Target fails { Refused } {
+    let snapshot = config.parse_toml_config(text, path) catch { e => fail Refused { why: "$e" } }
+    let target = snapshot.decode<Target>() catch { e => fail Refused { why: "$e" } }
+    let known: u64 = 0
+    for k in TARGET_KEYS { if snapshot.contains(k) { known += 1 } }
+    if snapshot.len() != known { fail Refused { why: "$path has a setting hemo doesn't know; it knows ${std.text.join(TARGET_KEYS.to_vec(), ", ")}" } }
+    if !is_app_name(target.app) { fail Refused { why: "$path: app must be the name in package.blood" } }
+    if !is_plain(target.host, ".-") { fail Refused { why: "$path: server.host must be an IPv4 address or a host name" } }
+    if !is_plain(target.domain, ".-") { fail Refused { why: "$path: web.domain must be a domain, without https://" } }
+    if !target.destination.is_empty() && !is_plain(target.destination, ":/._-@") { fail Refused { why: "$path: backup.destination has characters hemo doesn't allow" } }
+    if target.keep_days < 1 || target.keep_days > 3_650 { fail Refused { why: "$path: backup.keep_days must be from 1 to 3650" } }
+    target
+}
+
+priv fn open_target(environment: str) -> Target needs { std.sys.Fs } fails { Refused, std.sys.IoError, std.Malformed } {
+    let path = "infra/$environment.toml"
+    if !is_plain(environment, "_-") { fail Refused { why: "`$environment` can't be an environment name" } }
+    if !std.sys.Fs.exists(path)? { fail Refused { why: "$path is missing; create it with: hemo generate server $environment HOST DOMAIN" } }
+    std.sys.Fs.make_dir_all(STATE)?
+    parse_target(std.sys.Fs.read_text(path)?, path)?
+}
+
+/// Creates `infra/ENVIRONMENT.toml`.
+pub fn new_server(environment: str, host: str, domain: str) -> Vec<str> needs { std.sys.Fs } fails { Refused, std.sys.IoError, std.Malformed } {
+    let path = "infra/$environment.toml"
+    if !is_plain(environment, "_-") { fail Refused { why: "`$environment` can't be an environment name" } }
+    if std.sys.Fs.exists(path)? { fail Refused { why: "$path already exists" } }
+    let package = std.sys.Fs.read_text("package.blood")?
+    let app = package.split("name: \"").get_cloned(1) ?? ""
+    let text = SERVER.replace("NAME", app.split("\"").get_cloned(0) ?? "").replace("HOST", host).replace("DOMAIN", domain)
+    let _ = parse_target(text, path)?
+    write_new(path, "$text\n")?
+    [path]
+}
+
+/// The host key is remembered on the first connection, and a different one is refused after that.
+priv fn ssh_options() -> Vec<str> {
+    ["-o", "UserKnownHostsFile=$STATE/known_hosts", "-o", "StrictHostKeyChecking=accept-new"]
+}
+
+/// `hemo-release` on the server, for this app.
+priv fn remote(t: Target, args: [str], terminal: bool = false) -> Vec<str> {
+    let argv: Vec<str> = ["ssh"]
+    for o in ssh_options() { argv.push(o.clone()) }
+    if terminal { argv.push("-t") }
+    for a in ["-p", "${t.ssh_port}", "hemo@${t.host}", "sudo", "hemo-release", t.app.clone()] { argv.push(a.clone()) }
+    for a in args { argv.push(a.clone()) }
+    argv
+}
+
+/// Runs a program and returns what it printed. Its errors go to the terminal.
+priv fn capture(argv: Vec<str>) -> str needs { std.sys.Process, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    let name = argv.get_cloned(0) ?? ""
+    let command = std.sys.argv_command(argv)
+    command.stdout = .Capture
+    let out = std.sys.Process.run_status(command)?
+    if !(out.status is .Code { code: 0 }) {
+        std.sys.Stdio.eprintln(out.stderr.trim())
+        fail Refused { why: "`$name` failed; nothing was changed" }
+    }
+    out.stdout.trim()
+}
+
+priv fn must(argv: Vec<str>, why: str) needs { std.sys.Process, std.sys.Stdio } fails { Refused } {
+    if program(argv) != 0 { fail Refused { why: why.clone() } }
+}
+
+/// The checkout this `hemo` was built in, which holds the playbook and installers.
+priv fn checkout() -> str needs { std.sys.Process } fails { std.sys.IoError } { std.path.parent(framework_dir()?) ?? "" }
+
+/// Installs one of hemo's tools into `~/.hemo/tools` unless it's there, and returns that folder.
+priv fn tools(installer: str) -> str needs { std.sys.Env, std.sys.Process, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    must(["sh", std.path.join(checkout()?, "scripts/$installer")], "$installer failed")?
+    std.path.join(std.sys.Env.var("HOME") ?? "", ".hemo/tools")
+}
+
+pub fn setup(environment: str, first_user: str, check: bool) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Refused, std.sys.IoError, std.Malformed } {
+    let t = open_target(environment)?
+    if !is_plain(first_user, "_-") { fail Refused { why: "`$first_user` can't be a user name" } }
+    if !check {
+        std.sys.Stdio.write_out("""
+            This changes the server ${t.host}:
+
+              - creates the user `hemo`, with the SSH keys that can log in as `$first_user` now
+              - turns off SSH passwords and root login, and closes all ports except SSH, 80 and 443
+              - installs Caddy, Postgres and restic, and turns on automatic security updates
+              - creates the database `${t.app}`, and backs it up every night ${if t.destination.is_empty() { "ON THE SAME SERVER ONLY" } else { "to ${t.destination}" }}
+              - serves https://${t.domain}
+
+            Anyone who holds one of those SSH keys controls the server. hemo and Blood are experimental:
+            Blood's own documentation says not to use it in production.
+
+            Type yes to continue: 
+            """.trim_end())?
+        let answer = std.bytes.Bytes.new()
+        let _ = std.sys.Stdio.read_in(mut answer)?
+        if (std.bytes.to_str(answer.view_of()) ?? "").trim() != "yes" { fail Refused { why: "nothing was changed" } }
+    }
+    let home = tools("install-ansible.sh")?
+    let argv: Vec<str> = [
+        "env", "ANSIBLE_SSH_ARGS=${std.text.join(ssh_options(), " ")}", "ANSIBLE_NOCOWS=1", "ANSIBLE_PYTHON_INTERPRETER=/usr/bin/python3",
+        "$home/bin/ansible-playbook", "-i", "${t.host},", std.path.join(checkout()?, "deploy/server.yml"), "--diff",
+        "-e", "ansible_port=${t.ssh_port} app=${t.app} domain=${t.domain} keep_days=${t.keep_days} destination=${t.destination} first_user=$first_user",
+    ]
+    if check { argv.push("--check") }
+    program(argv)
+}
+
+/// Tests, builds and sends the last commit, then lets the server switch to it.
+pub fn deploy(environment: str) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Refused, std.sys.IoError, std.Malformed } {
+    let t = open_target(environment)?
+    if !capture(["git", "status", "--porcelain"])?.is_empty() { fail Refused { why: "commit your changes first, so that a release can be traced to a commit" } }
+    let commit = capture(["git", "rev-parse", "--short=12", "HEAD"])?
+    let system = capture(remote(t, ["system"]))?
+    let arch = match system { "arm64" => "aarch64", "x64" => "x86_64", _ => fail Refused { why: "the server said `$system` instead of its processor type" } }
+    must(["blood", "test"], "the tests failed; nothing was changed on the server")?
+
+    let clang = "${tools("install-linux-builder.sh")?}/zig/bin/$arch-unknown-linux-gnu-clang"
+    let built = "$STATE/${t.app}-linux-$system"
+    must(["env", "BLOOD_CC=$clang", "blood", "build", "--release", "--target", "linux-$system", "-o", built.clone()], "the build failed; nothing was changed on the server")?
+    let sum = std.text.to_hex(std.crypto.sha256(std.sys.Fs.read(built)?).to_vec())
+
+    let id = "${timestamp()}-$commit"
+    let upload = "upload-$id"
+    let copy: Vec<str> = ["scp", "-q"]
+    for o in ssh_options() { copy.push(o.clone()) }
+    for a in ["-P", "${t.ssh_port}", built.clone(), "hemo@${t.host}:$upload"] { copy.push(a.clone()) }
+    must(copy, "the upload failed; the previous release is still serving")?
+    let code = program(remote(t, ["deploy", id.clone(), sum, "/home/hemo/$upload"]))
+    if code != 0 { return code }
+
+    if program(["curl", "-fsS", "-m", "15", "-o", "/dev/null", "https://${t.domain}/up"]) == 0 {
+        std.sys.Stdio.write_out("https://${t.domain} works\n")?
+    } else {
+        std.sys.Stdio.eprintln("hemo: the release is serving, but https://${t.domain} can't be reached from here. Check that its DNS points to ${t.host}; a first certificate can take a minute.")
+    }
+    0
+}
+
+/// Commands that only pass on to `hemo-release`.
+pub fn on_server(environment: str, args: [str], terminal: bool = false) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Refused, std.sys.IoError, std.Malformed } {
+    program(remote(open_target(environment)?, args, terminal))
+}

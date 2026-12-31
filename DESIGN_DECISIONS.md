@@ -48,3 +48,10 @@ Made while building observability, not reviewed:
 34. **Records are saved in the app's own database.** There is nothing else to run. The price is some extra writes, at most once every two seconds, and that records wait in memory while the database is away.
 35. **The dashboard has its own password,** not an app account.
 36. **`/hemo`, `/metrics`, `/up` and `/ready` are reserved.** An app that defines them won't start.
+
+Made while building deployment, not reviewed:
+
+37. **Linux programs are built with Zig on your machine,** instead of in a Linux container as first proposed.
+38. **The `hemo` user can do everything on the server.** Setup needs that, and a second, weaker user for deploys would add little: a deploy already decides what code runs next to the database.
+39. **Restic makes the off-server copies.** It encrypts them, supports many kinds of storage, and gets security updates from Ubuntu.
+40. **One app per server** for now.

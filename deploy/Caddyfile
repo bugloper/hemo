@@ -1,0 +1,13 @@
+# Written by `hemo setup`. Caddy gets and renews the certificate itself.
+{{ domain }} {
+	encode
+	# Read for every request, so that a deploy switches without reloading Caddy: a reload closes
+	# idle connections, and a client about to use one would lose its request.
+	reverse_proxy {file./etc/caddy/hemo/{{ app }}.address}:3000
+}
+
+# `hemo-release` checks a switch here, without depending on DNS or a certificate.
+http://127.0.0.1:2080 {
+	bind 127.0.0.1
+	reverse_proxy {file./etc/caddy/hemo/{{ app }}.address}:3000
+}

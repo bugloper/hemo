@@ -51,7 +51,9 @@ The order is Identity, then observability steps O1 to O3, then deployment, then 
 | API tokens | Not started |
 | Request recording, `/metrics`, issues, `/hemo` dashboard | Tested, checked live, dashboard and metrics in CI |
 | Export to Grafana and Sentry, `hemo profile` | Not started |
-| Deployment, Phases 4 to 6 | Not started |
+| Deploying to your own server: `setup`, `deploy`, `rollback`, `status`, `logs`, `secrets`, `backup` | Tested on Ubuntu 24.04, arm64 in a local VM and x64 in CI. Not tried: a public certificate, S3 backups |
+| Creating servers (DigitalOcean first), security audit, several servers | Not started |
+| Phases 4 to 6 | Not started |
 
 ## Phase 1 results
 
@@ -102,3 +104,14 @@ A release build in production mode, on the same laptop:
 | One row by key | 30,435 to 37,216 | 27,521 to 35,606 |
 
 By the medians, recording costs about 15% of the highest throughput. It can't be turned off yet. Memory went from 3.4 to 8.4 MB.
+
+## Deployment results
+
+On a local Ubuntu 24.04 VM (arm64, 2 CPUs, 1.5 GB), with 12 connections sending requests over HTTPS:
+
+- **No request was lost:** 74,855 requests during a deploy, a rollback, a restart and three broken releases got 200 or 201, and all 3,740 writes were in the database.
+- **Broken releases never got traffic:** one that crashes on start, one with a failing migration and one damaged in transit.
+- **Connection cut one second into a deploy:** the server finished it, and refused a second deploy meanwhile.
+- **App killed:** it answered again within 2.5 seconds. **Server rebooted:** the app came back by itself.
+- **Backup:** restored from an encrypted restic repository, and counted.
+- **Time:** setup about 1:50, a deploy 51 seconds, with tests and a full build.

@@ -1,0 +1,43 @@
+[Unit]
+Description={{ app }} on %i
+After=network.target postgresql.service
+StartLimitIntervalSec=0
+
+[Service]
+User={{ app }}
+ExecStart=/srv/{{ app }}/slots/%i/app
+WorkingDirectory=/srv/{{ app }}/slots/%i
+Environment=HEMO_ENV=production HOST=%i PORT=3000
+EnvironmentFile=/etc/hemo/{{ app }}.env
+SyslogIdentifier={{ app }}-%i
+Restart=always
+RestartSec=1
+# Longer than HEMO_DRAIN_MS, so that requests in progress can finish.
+TimeoutStopSec=30
+MemoryMax=75%
+
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+ProtectProc=invisible
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+PrivateDevices=yes
+PrivateTmp=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

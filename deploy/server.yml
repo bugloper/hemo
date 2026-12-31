@@ -1,0 +1,206 @@
+# Sets up one Ubuntu 24.04 server for one hemo app. Running it again changes nothing.
+# `hemo setup` runs it and passes: app, domain, keep_days, destination, first_user.
+
+- name: Create the login hemo uses
+  hosts: all
+  gather_facts: false
+  remote_user: "{{ first_user }}"
+  become: true
+  tasks:
+    - name: Read the system version
+      ansible.builtin.setup:
+        gather_subset: [distribution]
+    - name: Accept only Ubuntu 24.04
+      ansible.builtin.assert:
+        that: ansible_facts.distribution == "Ubuntu" and ansible_facts.distribution_version == "24.04"
+        fail_msg: "hemo is tested on Ubuntu 24.04 only; this is {{ ansible_facts.distribution }} {{ ansible_facts.distribution_version }}"
+    - name: Look for another app
+      ansible.builtin.find:
+        paths: /etc/hemo
+        patterns: "*.env"
+        excludes: ["{{ app }}.env", "{{ app }}.backup.env"]
+      register: others
+    - name: Accept only one app on a server
+      ansible.builtin.assert:
+        that: others.matched == 0
+        fail_msg: "this server already runs another app"
+    - name: Create the hemo user
+      ansible.builtin.user:
+        name: hemo
+        shell: /bin/bash
+        password: "*"
+    - name: Read the keys that can log in now
+      ansible.builtin.slurp:
+        src: "~{{ first_user }}/.ssh/authorized_keys"
+      become_user: "{{ first_user }}"
+      register: keys
+      when: first_user != "hemo"
+    - name: Create the key folder
+      ansible.builtin.file:
+        path: /home/hemo/.ssh
+        state: directory
+        owner: hemo
+        group: hemo
+        mode: "0700"
+    - name: Let the same keys log in as hemo
+      ansible.builtin.copy:
+        content: "{{ keys.content | b64decode }}"
+        dest: /home/hemo/.ssh/authorized_keys
+        owner: hemo
+        group: hemo
+        mode: "0600"
+      when: first_user != "hemo"
+    - name: Let hemo administer the server
+      ansible.builtin.copy:
+        content: "hemo ALL=(ALL) NOPASSWD: ALL\n"
+        dest: /etc/sudoers.d/hemo
+        mode: "0440"
+        validate: visudo -cf %s
+
+# This play logs in as hemo. If that fails, it stops here, before the old login is closed.
+- name: Set up the server
+  hosts: all
+  gather_facts: false
+  remote_user: hemo
+  become: true
+  tasks:
+    - name: Trust Caddy's package key
+      ansible.builtin.get_url:
+        url: https://dl.cloudsmith.io/public/caddy/stable/gpg.key
+        checksum: sha256:783dfee04b19e851a928cd87b34710213ebbe7628f98d9f34595ab83be578c00
+        dest: /etc/apt/keyrings/caddy.asc
+        mode: "0644"
+    - name: Add Caddy's packages
+      ansible.builtin.copy:
+        content: "deb [signed-by=/etc/apt/keyrings/caddy.asc] https://dl.cloudsmith.io/public/caddy/stable/deb/debian any-version main\n"
+        dest: /etc/apt/sources.list.d/caddy.list
+        mode: "0644"
+    - name: Install packages
+      ansible.builtin.apt:
+        name: [caddy, curl, postgresql, restic, ufw, unattended-upgrades]
+        update_cache: true
+        cache_valid_time: 3600
+        install_recommends: false
+    - name: Run Postgres
+      ansible.builtin.systemd_service:
+        name: postgresql
+        enabled: true
+        state: started
+    - name: Install security updates automatically, Caddy's included
+      ansible.builtin.copy:
+        content: |
+          APT::Periodic::Update-Package-Lists "1";
+          APT::Periodic::Unattended-Upgrade "1";
+          Unattended-Upgrade::Origins-Pattern { "site=dl.cloudsmith.io"; };
+        dest: /etc/apt/apt.conf.d/60hemo
+        mode: "0644"
+
+    - name: Allow SSH logins by key only, and never as root
+      ansible.builtin.copy:
+        content: |
+          PasswordAuthentication no
+          KbdInteractiveAuthentication no
+          PermitRootLogin no
+        dest: /etc/ssh/sshd_config.d/00-hemo.conf
+        mode: "0644"
+      register: ssh_settings
+    - name: Check the SSH settings
+      ansible.builtin.command: sshd -t
+      changed_when: false
+    - name: Use the SSH settings
+      ansible.builtin.systemd_service:
+        name: ssh
+        state: reloaded
+      when: ssh_settings.changed
+
+    - name: Find the SSH port
+      ansible.builtin.shell: sshd -T | awk '$1 == "port" { print $2 }'
+      register: ssh_ports
+      changed_when: false
+      check_mode: false
+    - name: Open only SSH and web ports
+      ansible.builtin.command: "ufw allow {{ item }}"
+      loop: "{{ ssh_ports.stdout_lines | map('regex_replace', '$', '/tcp') | list + ['80/tcp', '443/tcp', '443/udp'] }}"
+      register: rule
+      changed_when: "'existing' not in rule.stdout"
+    - name: Read the firewall state
+      ansible.builtin.command: ufw status verbose
+      register: firewall
+      changed_when: false
+      check_mode: false
+    - name: Refuse other incoming connections
+      ansible.builtin.command: "{{ item }}"
+      loop: ["ufw default deny incoming", "ufw --force enable"]
+      when: "'Status: active' not in firewall.stdout or 'deny (incoming)' not in firewall.stdout"
+
+    - name: Create the app's user
+      ansible.builtin.user:
+        name: "{{ app }}"
+        system: true
+        shell: /usr/sbin/nologin
+        create_home: false
+    - name: Create folders
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "{{ item.mode }}"
+      loop:
+        - { path: "/srv/{{ app }}/releases", mode: "0755" }
+        - { path: "/srv/{{ app }}/slots", mode: "0755" }
+        - { path: /etc/hemo, mode: "0700" }
+        - { path: /etc/caddy/hemo, mode: "0755" }
+        - { path: /var/backups/hemo, mode: "0700" }
+    - name: Install the release tool
+      ansible.builtin.copy:
+        src: hemo-release
+        dest: /usr/local/sbin/hemo-release
+        mode: "0755"
+    - name: Save the backup settings
+      ansible.builtin.copy:
+        content: "KEEP_DAYS={{ keep_days }}\nRESTIC_REPOSITORY={{ destination }}\n"
+        dest: "/etc/hemo/{{ app }}.backup.conf"
+        mode: "0600"
+    - name: Create the database and its password
+      ansible.builtin.command: "hemo-release {{ app }} init"
+      register: init
+      changed_when: "'created' in init.stdout"
+
+    - name: Describe the services
+      ansible.builtin.template:
+        src: "{{ item.src }}"
+        dest: "/etc/systemd/system/{{ item.dest }}"
+        mode: "0644"
+      loop:
+        - { src: app.service, dest: "{{ app }}@.service" }
+        - { src: backup.service, dest: "{{ app }}-backup.service" }
+        - { src: backup.timer, dest: "{{ app }}-backup.timer" }
+      register: units
+    - name: Read the new descriptions
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+      when: units.changed
+    - name: Back up every night
+      ansible.builtin.systemd_service:
+        name: "{{ app }}-backup.timer"
+        enabled: true
+        state: started
+
+    - name: Choose the first address
+      ansible.builtin.copy:
+        content: "127.0.0.2"
+        dest: "/etc/caddy/hemo/{{ app }}.address"
+        mode: "0644"
+        force: false
+    - name: Set up Caddy
+      ansible.builtin.template:
+        src: Caddyfile
+        dest: /etc/caddy/Caddyfile
+        mode: "0644"
+      register: caddyfile
+    - name: Use the Caddy settings
+      ansible.builtin.systemd_service:
+        name: caddy
+        enabled: true
+        state: "{{ 'reloaded' if caddyfile.changed else 'started' }}"

@@ -1,6 +1,6 @@
 # Infrastructure and deployment: proposal
 
-Status: **approved on 2026-12-31. Only step I0 is done.** The decisions are listed at the end.
+Status: **approved on 2026-12-31. Steps I0 and I1 are built; the rest is design.** The decisions are listed at the end.
 
 **[T]** means I ran it on Blood v0.0.28 on this Mac. **[D]** means it comes from documentation. Anything unmarked is design.
 
@@ -23,7 +23,7 @@ Status: **approved on 2026-12-31. Only step I0 is done.** The decisions are list
 | Shutdown | hemo finishes open requests on SIGTERM **[T]** |
 | Migrations | Safe when several processes start them together **[T]** |
 | Release size | A small hemo app is a 1.1 MB binary on macOS **[T]** |
-| **Building for Linux on a Mac** | **Failed [T].** Homebrew's `lld` and `zig` are broken on this Mac, and the musl target needs a sysroot. Blood documents glibc cross-builds with a wrapper **[D]** |
+| **Building for Linux on a Mac** | Works with the official Zig release as the C compiler, for arm64 and x64, in about 30 seconds **[T]**. `scripts/install-linux-builder.sh` installs it |
 | Running hemo on Linux | Tests pass on Ubuntu 24.04 x64 and arm64 in CI, and a generated app builds and serves there **[T]** |
 | Test machine | A local Ubuntu VM with Lima. `tofu` and `caddy` are not installed yet |
 
@@ -206,6 +206,16 @@ On the first connection hemo records the server's SSH host key in `infra/.state/
 
 ## Releases
 
+**Built, with these changes to the plan below:**
+
+- **The steps run in one script on the server,** `deploy/hemo-release`, instead of in a Blood state machine on your machine. A lost connection then can't leave a deploy half done.
+- **Caddy isn't reloaded.** It reads the address of the serving release from a file for each request. Reloading closed idle connections and lost 3 of 128,493 requests in a test.
+- **The two slots are `127.0.0.2` and `127.0.0.3`,** both on port 3000, because Caddy's configuration can't take a port from a file.
+- **A release is the binary alone.** Its id is the time and the commit. There is no manifest or `--release` option yet; `hemo rollback ENV RELEASE` picks an older one.
+- **The public address is checked but never undoes a release,** because DNS or a first certificate may simply not be ready.
+- **The configuration file has only what is used:** no `profile`, `provider` or `security` section yet.
+
+
 A release is a tarball of the binary, migrations included, with a manifest: git commit, Blood version, target system and checksum. The same tarball goes to staging and then production: `hemo deploy production --release <id>`.
 
 ```text
@@ -239,9 +249,9 @@ my_app@green.service  127.0.0.1:3002
 
 | Option | For | Against |
 |---|---|---|
-| **A Linux container on your machine** (recommended) | Same result for everyone | Needs Docker or similar; slow for x64 on Apple silicon |
+| **Cross-compile with Zig** (built) | No Docker; x64 is as fast as arm64 | A 420 MB download; hemo has to translate a few compiler options |
+| A Linux container on your machine | The usual tools | Needs Docker or similar; slow for x64 on Apple silicon |
 | CI | Clean and native | Needs a pipeline before the first deploy |
-| Cross-compile on the Mac | No Docker | Failed here; needs a sysroot |
 | Build on the server | Simple | Puts a compiler on production and competes with the app |
 
 ## Secrets

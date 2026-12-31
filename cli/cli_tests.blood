@@ -104,3 +104,42 @@ test "auth is mounted, reads the session cookie, and a second one changes nothin
         assert std.sys.Fs.read_text("app/app.blood")? == app
     }
 }
+
+fn why_refused(text: str) -> str {
+    try { let _ = parse_target(text, "infra/x.toml")?; "" } catch { Refused { why } => why.clone() }
+}
+
+test "server settings: a generated file parses, and anything a shell could misread is refused" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("package.blood", "Package {\n    name: \"shop\"\n}")?
+        assert new_server("staging", "203.0.113.10", "shop.example.com")? == ["infra/staging.toml"]
+        let t = parse_target(std.sys.Fs.read_text("infra/staging.toml")?, "infra/staging.toml")?
+        assert t.app == "shop" && t.host == "203.0.113.10" && t.ssh_port == 22 && t.keep_days == 14 && t.destination.is_empty()
+        assert (try { let _ = new_server("staging", "a", "b")?; false } catch { Refused { why } => why.contains("already exists"), _ => false })
+        assert (try { let _ = new_server("other", "-oProxyCommand=x", "b")?; false } catch { Refused { why } => why.contains("server.host"), _ => false })
+        assert !std.sys.Fs.exists("infra/other.toml")?
+    }
+    let good = "app = \"shop\"\n[server]\nhost = \"h\"\n[web]\ndomain = \"d.com\"\n"
+    assert why_refused(good) == ""
+    assert why_refused(good.replace("d.com", "https://d.com")).contains("web.domain")
+    assert why_refused(good.replace("d.com", "d.com { }")).contains("web.domain")
+    assert why_refused(good.replace("\"shop\"", "\"shop;id\"")).contains("app")
+    assert why_refused("$good[backup]\ndestination = \"s3:x;id\"\n").contains("backup.destination")
+    assert why_refused("$good[backup]\nkeep_days = 0\n").contains("keep_days")
+    assert why_refused("$good[backup]\ndestinaton = \"s3:x\"\n").contains("doesn't know")
+    assert why_refused("app = \"shop\"\n").contains("server.host")
+}
+
+test "server commands: words go to the server as they are, after its own options" {
+    let t = parse_target("app = \"shop\"\n[server]\nhost = \"h\"\nssh_port = 2222\n[web]\ndomain = \"d.com\"\n", "x")?
+    let argv = remote(t, ["rollback", "20260101000000-abc1234"])
+    assert !argv.contains("-t") && remote(t, ["logs"], true).contains("-t")
+    assert std.text.join(argv, " ").ends_with("-p 2222 hemo@h sudo hemo-release shop rollback 20260101000000-abc1234")
+}
+
+test "programs: their output is captured, and a failure is an error" {
+    provide { std.sys.SystemProcess, std.sys.Stdio.Null } {
+        assert capture(["echo", " one two "])? == "one two"
+        assert (try { let _ = capture(["false"])?; false } catch { Refused { .. } => true, _ => false })
+    }
+}

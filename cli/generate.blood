@@ -122,13 +122,18 @@ pub fn new_controller(raw: str) -> Vec<str> needs { std.sys.Fs } fails { Refused
     p.write()?
 }
 
-/// Adds a migration. Its version is the current time, or one more than the newest migration if
-/// that is later.
-priv fn Plan.migration(mut p: Plan, name: str, up: str, down: str) needs { std.sys.Fs, std.sys.Clock } fails { Refused, std.sys.IoError } {
+/// The time in UTC as 14 digits, such as 20260131235959.
+priv fn timestamp() -> str needs { std.sys.Clock } {
     let stamp: str = ""
     let now = std.time.format_rfc3339(std.sys.Clock.wall())
     for i in 0.."2026-01-01T00:00:00".len() { if now.byte(i) >= '0' && now.byte(i) <= '9' { stamp.push_byte(now.byte(i)) } }
-    let version = stamp.parse_u64() ?? 0
+    stamp
+}
+
+/// Adds a migration. Its version is the current time, or one more than the newest migration if
+/// that is later.
+priv fn Plan.migration(mut p: Plan, name: str, up: str, down: str) needs { std.sys.Fs, std.sys.Clock } fails { Refused, std.sys.IoError } {
+    let version = timestamp().parse_u64() ?? 0
     if std.sys.Fs.exists("db/migrations")? {
         for entry in std.sys.Fs.list("db/migrations")? {
             if entry.name.len() > 15 { version = std.num.max(version, (entry.name[1..15].parse_u64() ?? 0) + 1) }

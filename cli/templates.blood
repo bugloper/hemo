@@ -158,7 +158,7 @@ HEMO_DB_TIMEOUT_MS=5000
 # HEMO_OBSERVE_TOKEN=
 "#
 
-priv const GITIGNORE: str = ".blood/\n.env\n/bin/\n"
+priv const GITIGNORE: str = ".blood/\n.env\n/bin/\n/infra/.state/\n"
 
 priv const README: str = r#"# NAME
 
@@ -475,3 +475,22 @@ test "account: changing the password ends other sessions" {
     }
 }
 "#
+
+priv const SERVER: str = """
+    app = "NAME"
+
+    [server]
+    host = "HOST"
+    # ssh_port = 22
+
+    [web]
+    # Point this domain's DNS at the server before the first deploy, so that it gets a certificate.
+    domain = "DOMAIN"
+
+    [backup]
+    # Without a destination, backups are lost when the server is. Any restic repository works. Set
+    # its password, and any access keys it needs, with: hemo secrets set ENV RESTIC_PASSWORD --backup
+    # Keep that password somewhere else too: backups can't be read without it.
+    # destination = "s3:s3.amazonaws.com/my-backups"
+    keep_days = 14
+    """

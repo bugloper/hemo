@@ -37,3 +37,17 @@ jobs:
       - run: blood build --release cli -o bin/hemo
       - name: A generated app works
         run: scripts/check-generated-app.sh
+
+  # These machines are real Ubuntu servers with systemd, so one can deploy to itself.
+  deploy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Blood
+        run: |
+          curl --proto '=https' -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.28
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: blood build --release cli -o bin/hemo
+      - name: Setting up a server and deploying under load works
+        run: scripts/check-deploy.sh
