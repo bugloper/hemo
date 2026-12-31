@@ -1,6 +1,6 @@
 # Roadmap
 
-Phases 1 and 2 are built and passed their exit tests on macOS arm64. The tests also pass on Ubuntu 24.04 arm64. A phase is finished when its exit test passes. No dates: Blood's rate of change makes them guesses.
+Phases 1 and 2 are built and passed their exit tests on macOS arm64. CI runs the tests, then generates, builds and serves an app, on Ubuntu 24.04 x64 and arm64. A phase is finished when its exit test passes. No dates: Blood's rate of change makes them guesses.
 
 | Phase | Scope | Exit test |
 |---|---|---|
@@ -19,7 +19,7 @@ The order is Identity, then observability steps O1 to O3, then deployment, then 
 
 ## Capability status
 
-"Tested" means an automated test. "Checked live" means a running server was exercised by hand; nothing repeats that check yet.
+"Tested" means an automated test. "Checked live" means a running server was exercised by hand; nothing repeats that check yet, except where CI is named.
 
 | Capability | Status |
 |---|---|
@@ -38,12 +38,12 @@ The order is Identity, then observability steps O1 to O3, then deployment, then 
 | Migrations: apply, roll back, status, atomic failure | Tested on Postgres 18 |
 | Servers migrating at the same time | Checked live only |
 | Validation with 422 responses | Tested |
-| `hemo generate model`, `migration`, `scaffold` | Tested; output compiled and run by hand |
+| `hemo generate model`, `migration`, `scaffold` | Tested; a scaffold app is compiled and run in CI |
 | `hemo db create`, `drop`, `migrate`, `rollback`, `status` | Checked live only |
 | Statement timeout, Postgres stopping and returning | Checked live only |
-| Password logins to Postgres | Tested on Linux with Postgres 16 |
+| Password logins to Postgres | Tested in CI |
 | TLS to Postgres | Not tried |
-| Ubuntu 24.04 arm64 | Tests pass; generated app built and served |
+| Ubuntu 24.04, x64 and arm64 | Tested in CI, including a generated scaffold app |
 | Observability, deployment, Phases 3 to 6 | Not started |
 
 ## Phase 1 results

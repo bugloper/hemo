@@ -24,7 +24,7 @@ Status: **approved on 2026-12-31. Only step I0 is done.** The decisions are list
 | Migrations | Safe when several processes start them together **[T]** |
 | Release size | A small hemo app is a 1.1 MB binary on macOS **[T]** |
 | **Building for Linux on a Mac** | **Failed [T].** Homebrew's `lld` and `zig` are broken on this Mac, and the musl target needs a sysroot. Blood documents glibc cross-builds with a wrapper **[D]** |
-| Running hemo on Linux | Tests pass on Ubuntu 24.04 arm64, and a generated app builds and serves there **[T]** |
+| Running hemo on Linux | Tests pass on Ubuntu 24.04 x64 and arm64 in CI, and a generated app builds and serves there **[T]** |
 | Test machine | A local Ubuntu VM with Lima. `tofu` and `caddy` are not installed yet |
 
 ### Gaps in hemo to close first
