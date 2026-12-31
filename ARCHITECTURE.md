@@ -126,7 +126,7 @@ Tests sit beside the code as `*_tests.blood`, which is Blood's convention.
 | **Not production-ready underneath.** Blood says not to use it in production; its ownership checker has known gaps | Critical | Label hemo experimental until Blood says otherwise |
 | **Churn.** The public repo dates from 2026-12-12 and v0.0.19 to v0.0.28 shipped in 8 days; v0.0.27 removed 41 and changed 297 public definitions | High | Pin the toolchain, upgrade on purpose, keep a thin seam over Blood packages |
 | **A trap kills every in-flight request** | High | Several processes behind a proxy, a supervisor, lint for `v[i]` and unchecked arithmetic in app code |
-| **Unaudited crypto and TLS** | High | AWS-LC layer for crypto (its bindings are also unaudited); terminate TLS at a proxy |
+| **Unaudited bindings to crypto and TLS** | High | Both run on AWS-LC; only Blood's bindings are unaudited. Incoming HTTPS ends at a proxy |
 | **Worker starvation** by slow queries | Medium | Bounded queue, 503 shedding, statement timeouts, pool size matched to workers |
 | **Upstream overlap.** Blood may add framework features itself | Medium | Stay at the application layer |
 | **Derive cost and error quality** on large apps | Unknown | Measure during Phase 2 |

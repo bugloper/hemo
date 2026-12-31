@@ -1,6 +1,6 @@
 # Roadmap
 
-Phases 1 and 2 are built and passed their exit tests on macOS arm64. Phase 3 is built except for password reset, email verification and API tokens. CI runs the tests, then generates, builds and serves an app, on Ubuntu 24.04 x64 and arm64. A phase is finished when its exit test passes. No dates: Blood's rate of change makes them guesses.
+Phases 1 to 3 are built. Phase 5 is built except for the cache. CI runs the tests, then generates, builds and serves an app, on Ubuntu 24.04 x64 and arm64. A phase is finished when its exit test passes. No dates: Blood's rate of change makes them guesses.
 
 | Phase | Scope | Exit test |
 |---|---|---|
@@ -46,15 +46,17 @@ The order is Identity, then observability steps O1 to O3, then deployment, then 
 | Ubuntu 24.04, x64 and arm64 | Tested in CI, including a generated scaffold app |
 | Password hashing, sessions, attempt limit, cross-site protection | Tested, attacked live |
 | `hemo generate auth` | Tested in CI |
-| Permissions | **Minimal:** `require_user` and `authorize` only |
-| Password reset, email verification | Not started; they need mail (Phase 5) |
-| API tokens | Not started |
+| Permissions: `require_user`, `authorize`, `require_in_person`, roles, verified users | Tested |
+| Password reset, email verification, API tokens | Tested; verification also through a running server in CI |
+| Jobs: retries, giving up, schedules, transactions, taking over from a dead process | Tested; a dead process is simulated |
+| Email over SMTP | Encoding and address checks tested. Checked live: Gmail's server up to the login, with an invalid login; refusal of bad certificates and of servers without encryption. **No message has been delivered through a real provider yet** |
+| TLS through AWS-LC | Checked live as a client on macOS arm64 |
 | Request recording, `/metrics`, issues, `/hemo` dashboard | Tested, checked live, dashboard and metrics in CI |
 | Export to Grafana and Sentry, `hemo profile` | Not started |
 | Deploying to your own server: `setup`, `deploy`, `rollback`, `status`, `logs`, `secrets`, `backup` | Tested on Ubuntu 24.04, arm64 in a local VM and x64 in CI. Not tried: a rented server, a public certificate in this mode, S3 backups |
 | Deploying beside other sites (`[shared]`) | Tested in a local arm64 VM, and used on a real x64 server with a public certificate; not in CI |
 | Creating servers (DigitalOcean first), security audit, several servers | Not started |
-| Phases 4 to 6 | Not started |
+| Phase 4 (example app), cache, Phase 6 | Not started |
 
 ## Phase 1 results
 

@@ -19,4 +19,9 @@
 - Deployment to an Ubuntu 24.04 server: `hemo setup`, `deploy`, `rollback`, `restart`, `status`, `logs`, `secrets` and `backup`.
 - `[shared]` in `infra/ENV.toml` adds an app to a server that already serves other sites from Docker behind Caddy.
 - Built-in observability: `/hemo` dashboard, issues, `/metrics` and `HEMO_OBSERVE_TOKEN`. Run `hemo db migrate` to create its tables.
+- Background jobs in Postgres: `hemo.enqueue`, `App.perform`, schedules, retries, and failed jobs in `/hemo`.
+- Email over SMTP: `hemo.deliver`, `SMTP_URL`, `MAIL_FROM` and `APP_URL`.
+- Accounts: email verification, password reset, API tokens and roles.
+- TLS now runs on AWS-LC instead of Blood's own code. Apps need `tls.awslc` in their `package.blood`, and the two grants in `workspace.blood` must go.
+- **Changed:** `hemo.Identity.Session(hemo.session_token(...))` is now `hemo.Identity.Of(hemo.credentials(...))`. `hemo.SESSION_TABLES` gained two tables, so an app that already ran that migration must add `hemo_tokens` and `hemo_links` in a new one.
 - `hemo new`, `generate controller`, `server`, `routes` and `test`.

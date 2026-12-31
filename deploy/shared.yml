@@ -41,7 +41,7 @@
         dest: "/etc/hemo/{{ app }}.{{ item.name }}"
         mode: "0600"
       loop:
-        - { name: shared, content: "CADDY={{ caddy }}\nNETWORK={{ network }}\nSITES={{ sites }}\n" }
+        - { name: shared, content: "CADDY={{ caddy }}\nNETWORK={{ network }}\nSITES={{ sites }}\nDOMAIN={{ domain }}\n" }
         - { name: backup.conf, content: "KEEP_DAYS={{ keep_days }}\nRESTIC_REPOSITORY=\n" }
     - name: Create the database and its password
       ansible.builtin.command: "hemo-release {{ app }} init"

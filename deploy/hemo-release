@@ -60,7 +60,7 @@ shared_server() {
     # Pinned, so that every server runs what was tested.
     app_image=ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
     postgres_image=postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
-    . "/etc/hemo/$app.shared" # CADDY, NETWORK, SITES
+    . "/etc/hemo/$app.shared" # CADDY, NETWORK, SITES, DOMAIN
     slots=("hemo-$app-1" "hemo-$app-2")
     address=$SITES/hemo-$app.address
     database_host=hemo-$app-db
@@ -71,8 +71,8 @@ shared_server() {
         # Docker takes values as they are, while systemd's file quotes them.
         sed -E 's/^([A-Z0-9_]+)="(.*)"$/\1=\2/; s/\\(["\\])/\1/g' "$env" > "$plain"
         # shellcheck disable=SC2086 # `run --rm` is two words
-        docker $verb --env-file "$plain" -e HEMO_ENV=production -e HOST=0.0.0.0 -e PORT=3000 \
-            -v "$home/releases/$id/app:/app:ro" --user 65534:65534 --read-only --tmpfs /tmp --cap-drop ALL \
+        docker $verb --env-file "$plain" -e HEMO_ENV=production -e HOST=0.0.0.0 -e PORT=3000 -e "APP_URL=https://$DOMAIN" \
+            -v "$home/releases/$id/app:/app:ro" -v /etc/ssl/certs:/etc/ssl/certs:ro --user 65534:65534 --read-only --tmpfs /tmp --cap-drop ALL \
             --security-opt no-new-privileges --memory 512m --memory-swap 512m --cpus 1 --pids-limit 512 "$@" || code=$?
         rm -f "$plain"
         return "$code"

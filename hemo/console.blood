@@ -50,8 +50,10 @@ priv const REQUEST_ID: u32 = 4_000_000_012
 priv const ISSUE_ID: u32 = 4_000_000_013
 priv const RESOLVE_ID: u32 = 4_000_000_014
 priv const STYLE_ID: u32 = 4_000_000_015
+priv const RETRY_ID: u32 = 4_000_000_016
+priv const DELETE_ID: u32 = 4_000_000_017
 
-priv fn is_console(id: u32) -> bool { id >= OVERVIEW_ID && id <= STYLE_ID }
+priv fn is_console(id: u32) -> bool { id >= OVERVIEW_ID && id <= DELETE_ID }
 
 priv fn console_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
     b.add_with_plan(.Get, "/hemo", OVERVIEW_ID, .Worker {})?
@@ -59,12 +61,14 @@ priv fn console_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
     b.add_with_plan(.Get, "/hemo/requests/{id}", REQUEST_ID, .Worker {})?
     b.add_with_plan(.Get, "/hemo/issues/{id}", ISSUE_ID, .Worker {})?
     b.add_with_plan(.Post, "/hemo/issues/{id}/resolve", RESOLVE_ID, .Worker {})?
+    b.add_with_plan(.Post, "/hemo/jobs/{id}/retry", RETRY_ID, .Worker {})?
+    b.add_with_plan(.Post, "/hemo/jobs/{id}/delete", DELETE_ID, .Worker {})?
     b.add_with_plan(.Get, "/hemo/style.css", STYLE_ID, .Worker {})?
 }
 
 priv fn console(route: u32, req: http.Request) -> http.Response needs { Database, Console } {
     if Console.admit(req) is .Some(refusal) { return refusal }
-    if route == RESOLVE_ID && is_cross_site(req) { return http.Response.status_problem(403) }
+    if (route == RESOLVE_ID || route == RETRY_ID || route == DELETE_ID) && is_cross_site(req) { return http.Response.status_problem(403) }
     let id = req.param(0) ?? ""
     provide { Db } {
         let page = try {
@@ -76,6 +80,8 @@ priv fn console(route: u32, req: http.Request) -> http.Response needs { Database
                 REQUEST_ID => request_page(id)?
                 ISSUE_ID => issue_page(id)?
                 RESOLVE_ID => resolve(id)?
+                RETRY_ID => change_dead_job(id, true)?
+                DELETE_ID => change_dead_job(id, false)?
                 STYLE_ID => http.Response.text(200, STYLE.clone()).with_content_type("text/css; charset=utf-8")
                 _ => overview_page()?
             }
@@ -169,7 +175,44 @@ priv fn overview_page() -> http.Response needs { sql.Db } fails { sql.Error } {
             <div class="scroll"><table><tr><th>Route</th><th class="n">Requests</th><th class="n">Failed</th><th class="n">Average</th><th class="n">Slowest</th><th class="n">In queries</th><th class="n">Queries each</th></tr>$lines</table></div>
             """
     }
-    layout("Overview", html"<h2>Open issues</h2>$issue_part<h2>Routes in the last hour, by total time</h2>$route_part<h2>Slowest requests in the last hour</h2>${request_table(slow)}")
+    layout("Overview", html"<h2>Open issues</h2>$issue_part${job_part()?}<h2>Routes in the last hour, by total time</h2>$route_part<h2>Slowest requests in the last hour</h2>${request_table(slow)}")
+}
+
+@derive(sql.Row)
+priv struct JobCounts { priv waiting: i64, priv late_seconds: i64 }
+
+@derive(sql.Row)
+priv struct DeadJob { priv id: i64, priv name: str, priv died: str, priv last_error: str }
+
+/// Inputs aren't shown, because they can hold anything, such as the text of an email.
+priv fn job_part() -> html.Html needs { sql.Db } fails { sql.Error } {
+    let counts = sql"""
+        SELECT count(*) AS waiting, coalesce(extract(epoch FROM now() - min(run_at)), 0)::bigint AS late_seconds
+        FROM hemo_jobs WHERE dead_at IS NULL AND run_at <= now()
+        """.query_one<JobCounts>()?
+    let dead = sql"""
+        SELECT id, name, to_char(dead_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') AS died, coalesce(last_error, '') AS last_error
+        FROM hemo_jobs WHERE dead_at IS NOT NULL ORDER BY dead_at DESC LIMIT 50
+        """.query_as<DeadJob>()?
+    let queue = if counts.waiting == 0 { html"<p class=\"quiet\">No jobs are waiting.</p>" } else { html"<p>${counts.waiting} due, the oldest for ${counts.late_seconds} seconds.</p>" }
+    let lines = [html"""
+        <tr><td><code>${j.name}</code><br><span class="quiet">${j.last_error}</span></td><td class="n">${j.died}</td><td class="n"><form method="post" action="/hemo/jobs/${j.id}/retry"><button>Try again</button></form></td><td class="n"><form method="post" action="/hemo/jobs/${j.id}/delete"><button>Delete</button></form></td></tr>
+        """ for j in dead]
+    let failed = if dead.is_empty() { html"" } else { html"""
+        <h2>Jobs that failed for good</h2><div class="scroll"><table><tr><th>Job</th><th class="n">Gave up (UTC)</th><th></th><th></th></tr>$lines</table></div>
+        """ }
+    html"<h2>Jobs</h2>$queue$failed"
+}
+
+/// Runs a failed job again with a fresh set of tries, or deletes it.
+priv fn change_dead_job(raw: str, again: bool) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let id = raw.parse_i64() catch { _ => fail .NotFound }
+    let _ = if again {
+        sql"UPDATE hemo_jobs SET dead_at = NULL, attempts = 0, run_at = now() WHERE id = $id AND dead_at IS NOT NULL".exec()?
+    } else {
+        sql"DELETE FROM hemo_jobs WHERE id = $id AND dead_at IS NOT NULL".exec()?
+    }
+    http.Response.status(303).with_header("Location", "/hemo")
 }
 
 priv fn requests(filter: sql.Query, order: sql.Query) -> Vec<RequestRow> needs { sql.Db } fails { sql.Error } {

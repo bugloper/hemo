@@ -60,3 +60,13 @@ Made while adding shared servers, approved as a plan:
 
 41. **Beside other sites, the app runs in Docker and joins the Caddy that is already there.** The alternative, a second web server, would fight over ports 80 and 443. The program is still the same native binary; it's mounted into a plain Ubuntu image, so nothing is built on the server.
 42. **Both kinds of server share one release script.** Only starting, stopping and reaching Postgres differ, so the order of a deploy and its failure handling can't drift apart.
+
+Made while adding jobs, email and account recovery:
+
+43. **Jobs live in Postgres.** A job saved in the same transaction as the data can't be lost or run for data that was rolled back, and there is nothing else to install. The cost is one small query a second per worker.
+44. **Jobs are found by name in one `match`,** not registered by type. Blood has no reflection, and the `match` shows every job an app has.
+45. **Jobs run in the web process** by default. One process is simpler to deploy. `HEMO_JOB_WORKERS=0` turns them off where they don't belong.
+46. **All TLS uses AWS-LC** (`tls.awslc`), replacing Blood's own TLS. hemo now sends passwords to mail servers over the internet, which is not the place for new cryptography. It speaks TLS 1.3 only.
+47. **Mail never falls back to an unencrypted connection,** except on the same machine.
+48. **The password reset request does the same work for any address.** The account is looked up in the job, so the time the answer takes reveals nothing.
+49. **Roles are a column, and rules are functions.** A policy language would be one more thing to learn, and a Blood function is already type checked.

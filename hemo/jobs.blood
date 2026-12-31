@@ -1,7 +1,7 @@
 /// Work done after the response, saved in Postgres so that a crash can't lose it.
 namespace hemo
 
-/// A job that keeps failing is tried this many times, over about three hours, and then set aside.
+/// A job that keeps failing is tried this many times, over about an hour and a half, and then set aside.
 priv const MAX_ATTEMPTS_OF_A_JOB: i64 = 10
 /// A running job is claimed for this long at a time. If its process dies, another picks it up after that.
 priv const CLAIM_SECONDS: i64 = 60

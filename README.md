@@ -2,7 +2,7 @@
 
 A batteries-included web framework for [Blood](docs/BLOOD.md). It has Rails' conventions and generators, with the compiler checking the wiring.
 
-> **Experimental. Do not use it in production.** Blood itself says it is not ready for production, and hemo is unfinished: there is no background work, mail or password reset yet. See the [status table](ROADMAP.md#capability-status).
+> **Experimental. Do not use it in production.** Blood itself says it is not ready for production, and hemo is unfinished: there is no caching or file upload yet. See the [status table](ROADMAP.md#capability-status).
 
 ## Start
 
@@ -99,19 +99,67 @@ sql.tx(|mut tx: sql.Tx| -> i64 {
 | `POST /account/session` | Logs in |
 | `DELETE /account/session` | Logs out |
 | `PUT /account/password` | Changes the password and ends every other session |
+| `POST /account/verification` | Sends the verification email again; signing up sends the first |
+| `GET`, `POST /account/verify?token=` | The page behind that link, and its button |
+| `POST /account/forgotten` | Emails a reset link, if the address has an account |
+| `GET`, `POST /account/reset?token=` | The page behind that link, and its form |
+| `GET`, `POST /account/tokens`, `DELETE /account/tokens/{id}` | API tokens |
 
 In any action, on a layer that `needs { hemo.Identity }`:
 
 ```blood
 let id = hemo.require_user()?                  // or 401
 hemo.authorize(post.author_id == id)?          // or 403
+hemo.require_in_person()?                      // 403 for an API token
+let user = require_verified()?                 // or 403; also current_user() and require_admin()
 ```
+
+- **Roles** are `member` and `admin`. Everyone starts as a member. Make the first admin by hand: `UPDATE users SET role = 'admin' WHERE email = '...'`.
+- **API tokens** go in `Authorization: Bearer hemo_...`. One acts as its user, can be limited to reading, and can't manage the account. It's shown once; the database holds a hash.
+- **Links in emails** work once: a day to verify, an hour to reset. Opening one changes nothing, because mail scanners open links too; the button on the page does.
+- **Resetting a password** ends every session and API token, since the old password may have been stolen.
 
 - **Passwords** are hashed with Argon2id. The code is yours to change in `app/models/user.blood`.
 - **Sessions** last 14 days and are kept in Postgres, which holds only a hash of each token.
 - **Guessing** stops after 10 attempts on one account in 15 minutes, with 429. The cost is that someone can deliberately lock an account's login for that long; existing sessions keep working. hemo doesn't limit by address, so do that in your proxy.
 - **Other sites** can't make a browser change anything: hemo refuses such requests with 403. This covers every route, not just accounts, so a browser app on another domain can't call the API.
 - **Signing up** with a taken address answers 409, which reveals that it has an account.
+
+## Jobs
+
+Work that should happen after the response, and survive a crash, goes in a job. Jobs are rows in your Postgres, so there is nothing else to run.
+
+```blood
+hemo.enqueue("welcome", user.id)?                      // in a transaction, only if it commits
+hemo.enqueue("reminder", user.id, 3600)?               // in an hour
+```
+
+`perform` in `app/app.blood` runs them:
+
+```blood
+match job.name {
+    "welcome" => welcome(job.input<i64>()?)?,
+    _ => fail .NotFound,
+}
+```
+
+- **A job can run twice,** for example if the server stops just after finishing it. Write jobs so that this does no harm.
+- **A failed job is tried 10 times** over about an hour and a half, then set aside. `/hemo` lists those, and can run them again or delete them.
+- **If a process dies,** another picks up its jobs within about a minute.
+- **For set times,** return `hemo.Schedule { name: "report", cron: "0 3 * * *" }` from `schedules`. Times are UTC. However many servers you have, each time enqueues one job.
+- **During a deploy** the old version can pick up a job only the new one knows. It fails there and is tried again 10 seconds later.
+
+## Email
+
+```blood
+hemo.deliver(hemo.Message { to: user.email, subject: "Hello", text: "..." })?
+```
+
+This sends through a job. Set `SMTP_URL` and `MAIL_FROM`; without them development writes the message to the log, and in production the job fails. Make links with `hemo.Current.link("/path")`, which uses `APP_URL`.
+
+- **The connection is always encrypted** and the mail server must support TLS 1.3. There is no fallback, except to a mail server on the same machine.
+- **Plain text only,** one recipient per message, and no attachments.
+- **The message is in the database until it is sent,** including any reset link in it.
 
 ## Watching your app
 
@@ -142,6 +190,8 @@ test "a missing post is a 404" {
 
 `hemo.TestDatabase` gives each test its own migrated Postgres schema and drops it afterwards. A test that needs no database can use `provide { hemo.Database.None, Application, hemo.Testing }`.
 
+`hemo.testing.run_jobs()` runs the jobs that are due and returns how many failed. `hemo.testing.sent_mail()` returns the emails they sent; nothing leaves the test.
+
 `hemo.testing` has `get`, `post`, `put`, `delete` and `call` (any `http.TestReq`). They run the full stack in memory. `blood test` compiles only what the tests reach, so run `blood check` too.
 
 ## Settings
@@ -160,6 +210,10 @@ Read from the environment, then `.env`, then these defaults:
 | `HEMO_MAX_IN_FLIGHT` | `256` | Requests running or queued before hemo answers 503 |
 | `HEMO_MAX_BODY` | `1048576` | Largest request body, in bytes |
 | `HEMO_OBSERVE_TOKEN` | none | Password for `/hemo` and `/metrics` |
+| `HEMO_JOB_WORKERS` | `2` | Threads running jobs. `0` runs none in this process |
+| `APP_URL` | `http://127.0.0.1:3000` | Where people reach the app, for links in emails. A deploy sets it |
+| `SMTP_URL` | none | `smtps://user:password@host:465`, or `smtp://` with port 587. Write `@`, `:` and `/` in the password as `%40`, `%3A` and `%2F` |
+| `MAIL_FROM` | none | The address emails come from |
 | `HEMO_DRAIN_MS` | `10000` | How long open requests get at shutdown |
 
 ## Deploying

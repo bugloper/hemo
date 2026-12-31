@@ -59,6 +59,17 @@ test "jobs: a failure waits longer each time and is set aside after ten" {
             make_due()?
             assert hemo.testing.run_jobs()? == 0
             assert count_of(sql"SELECT count(*) FROM hemo_jobs WHERE dead_at IS NOT NULL AND attempts = 10 AND last_error IS NOT NULL")? == 1
+
+            // The dashboard shows it, and can run it again or delete it.
+            let id = sql"SELECT id::text FROM hemo_jobs".scalar<str>()?
+            assert text_of(overview_page()?).contains("/hemo/jobs/$id/retry")
+            assert change_dead_job(id, true)?.status == 303
+            assert hemo.testing.run_jobs()? == 1
+            assert change_dead_job(id, false)?.status == 303
+            assert count_of(sql"SELECT count(*) FROM hemo_jobs")? == 1
+            let _ = sql"UPDATE hemo_jobs SET dead_at = now()".exec()?
+            assert change_dead_job(id, false)?.status == 303
+            assert count_of(sql"SELECT count(*) FROM hemo_jobs")? == 0
         }
     }
 }
