@@ -110,6 +110,7 @@ By the medians, recording costs about 15% of the highest throughput. It can't be
 On a local Ubuntu 24.04 VM (arm64, 2 CPUs, 1.5 GB), with 12 connections sending requests over HTTPS:
 
 - **No request was lost:** 74,855 requests during a deploy, a rollback, a restart and three broken releases got 200 or 201, and all 3,740 writes were in the database.
+- **The same on x64,** on GitHub's Ubuntu machine: 84,306 requests during a deploy, a rollback and a broken release, none lost. CI repeats this on every push.
 - **Broken releases never got traffic:** one that crashes on start, one with a failing migration and one damaged in transit.
 - **Connection cut one second into a deploy:** the server finished it, and refused a second deploy meanwhile.
 - **App killed:** it answered again within 2.5 seconds. **Server rebooted:** the app came back by itself.
