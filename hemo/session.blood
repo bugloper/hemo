@@ -1,0 +1,111 @@
+/// Who is making the request. `hemo generate auth` creates the tables used here.
+namespace hemo
+
+/// How long a session lasts, however much it is used.
+priv const SESSION_SECONDS: u64 = 1_209_600
+/// Password attempts allowed for one account in 15 minutes.
+priv const MAX_ATTEMPTS: i64 = 10
+
+/// The signed-in user, looked up when asked for.
+pub service Identity {
+    fn user_id() -> Option<i64> fails { Error }
+    /// Ends this session, if there is one.
+    fn sign_out() fails { Error }
+}
+
+/// Reads the session cookie's token against the database. The database holds only a hash of it, so
+/// a leaked copy can't be used to sign in.
+pub layer Identity.Session(token: Option<str>): Identity needs { sql.Db } {
+    fn user_id() -> Option<i64> fails { Error } {
+        let .Some(t) = token else { return .None }
+        let digest = token_digest(t)
+        sql"SELECT user_id FROM hemo_sessions WHERE token_digest = $digest AND expires_at > now()".scalar_opt<i64>() catch { e => fail Error.from_sql(e) }
+    }
+    fn sign_out() fails { Error } {
+        let .Some(t) = token else { return }
+        let digest = token_digest(t)
+        let _ = sql"DELETE FROM hemo_sessions WHERE token_digest = $digest".exec() catch { e => fail Error.from_sql(e) }
+    }
+}
+
+/// The signed-in user's id, or 401.
+pub fn require_user() -> i64 needs { Identity } fails { Error } {
+    let .Some(id) = Identity.user_id()? else { fail .Unauthorized }
+    id
+}
+
+/// Answers 403 unless `allowed`. Use 404 instead where the record's existence is private.
+pub fn authorize(allowed: bool) fails { Error } { if !allowed { fail .Forbidden } }
+
+priv fn token_digest(token: str) -> str { std.text.to_hex(std.crypto.sha256(std.bytes.of_str(token)).to_vec()) }
+
+/// Browsers accept a `__Host-` cookie only over HTTPS and only from this exact host, so another
+/// subdomain can't plant one. Development has no HTTPS.
+priv fn cookie_name(env: Env) -> str { if env is .Production { "__Host-session" } else { "session" } }
+
+pub fn session_token(context: Context, req: http.Request) -> Option<str> {
+    let .Some(cookies) = req.header("Cookie") else { return .None }
+    http.Cookie.get(cookies, cookie_name(context.env))
+}
+
+/// Starts a session for a user who has just proved who they are, and returns `response` with its
+/// cookie. The token is always new, so one planted before signing in is worth nothing.
+pub fn sign_in(user_id: i64, move response: http.Response) -> http.Response needs { sql.Db, Secrets, Current } fails { Error } {
+    let token = Secrets.token()?
+    let digest = token_digest(token)
+    let seconds = SESSION_SECONDS.to_i64()
+    let _ = sql"DELETE FROM hemo_sessions WHERE expires_at <= now()".exec() catch { e => fail Error.from_sql(e) }
+    let _ = sql"INSERT INTO hemo_sessions (token_digest, user_id, expires_at) VALUES ($digest, $user_id, now() + $seconds * interval '1 second')".exec() catch { e => fail Error.from_sql(e) }
+    with_cookie(move response, token, SESSION_SECONDS)?
+}
+
+/// Ends this session and removes its cookie.
+pub fn sign_out(move response: http.Response) -> http.Response needs { Identity, Current } fails { Error } {
+    Identity.sign_out()?
+    with_cookie(move response, "", 0)?
+}
+
+/// Ends every session of a user. Call it when their password changes.
+pub fn sign_out_everywhere(user_id: i64) needs { sql.Db } fails { Error } {
+    let _ = sql"DELETE FROM hemo_sessions WHERE user_id = $user_id".exec() catch { e => fail Error.from_sql(e) }
+}
+
+priv fn with_cookie(move response: http.Response, value: str, max_age: u64) -> http.Response needs { Current } fails { Error } {
+    let env = Current.env()
+    let options = http.CookieOptions { secure: env is .Production, max_age: .Some(max_age) }
+    let .Some(cookie) = http.Cookie.format(cookie_name(env), value, options) else { fail .Internal }
+    response.with_header("Set-Cookie", cookie).with_header("Cache-Control", "no-store")
+}
+
+/// Counts a password attempt for `account` and answers 429 after too many. It counts before the
+/// password is checked, so simultaneous guesses can't slip past the limit.
+pub fn count_attempt(account: str) needs { sql.Db } fails { Error } {
+    let digest = token_digest(account)
+    let _ = sql"DELETE FROM hemo_attempts WHERE started_at < now() - interval '15 minutes'".exec() catch { e => fail Error.from_sql(e) }
+    let count = sql"INSERT INTO hemo_attempts (account_digest) VALUES ($digest) ON CONFLICT (account_digest) DO UPDATE SET attempts = hemo_attempts.attempts + 1 RETURNING attempts".scalar<i64>() catch { e => fail Error.from_sql(e) }
+    if count > MAX_ATTEMPTS { fail .TooMany }
+}
+
+/// Forgets the attempts for `account` after a successful sign-in.
+pub fn clear_attempts(account: str) needs { sql.Db } fails { Error } {
+    let digest = token_digest(account)
+    let _ = sql"DELETE FROM hemo_attempts WHERE account_digest = $digest".exec() catch { e => fail Error.from_sql(e) }
+}
+
+/// The tables above, for a migration that already has a `users` table.
+pub const SESSION_TABLES: str = """
+    CREATE TABLE hemo_sessions (
+        token_digest TEXT PRIMARY KEY,
+        user_id BIGINT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        expires_at TIMESTAMPTZ NOT NULL
+    );
+    CREATE INDEX ON hemo_sessions (user_id);
+    CREATE INDEX ON hemo_sessions (expires_at);
+    CREATE TABLE hemo_attempts (
+        account_digest TEXT PRIMARY KEY,
+        attempts BIGINT NOT NULL DEFAULT 1,
+        started_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    CREATE INDEX ON hemo_attempts (started_at);
+    """

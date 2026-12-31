@@ -33,3 +33,11 @@ Accepted on 2026-12-31:
 
 26. **Infrastructure:** your own server before DigitalOcean, Ansible, TOML. See [docs/INFRASTRUCTURE.md](docs/INFRASTRUCTURE.md).
 27. **Observability is built in,** not an add-on: errors, metrics, dashboard and profiling. See [docs/OBSERVABILITY.md](docs/OBSERVABILITY.md).
+
+Made while building Phase 3, not reviewed:
+
+28. **Sessions are rows in Postgres, not signed cookies.** Logging out and changing a password end them at once. The price is one query per request that asks who the user is.
+29. **Cross-site requests are refused by `Sec-Fetch-Site` and `Origin`,** not by tokens in forms. Nothing has to be added to each form, and it can't be forgotten.
+30. **Attempts are counted per account in Postgres, before the password is checked.** The limit then holds across servers and for simultaneous guesses.
+31. **Every app links C code for password hashing** (AWS-LC and the reference Argon2), following decision 12. That code is widely used; Blood's bindings to it are unaudited.
+32. **`hemo generate auth` writes the account code into the app.** Rules about accounts differ between apps, so they should be easy to read and change. The parts that are easy to get wrong stay in hemo.

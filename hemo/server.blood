@@ -49,9 +49,9 @@ fn await_database(reached: std.sync.Shared<std.sync.Atomic<bool>>) needs { Datab
 }
 
 /// The worker side.
-priv layer Worker(boot_id: u64): http.WorkerHandler needs { App, std.Log, std.sys.Clock } {
+priv layer Worker(boot_id: u64, env: Env): http.WorkerHandler needs { App, std.Log, std.sys.Clock } {
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
-        .Reply(answer(boot_id, meta, mut req))
+        .Reply(answer(boot_id, env, meta, mut req))
     }
 }
 
@@ -88,7 +88,7 @@ pub fn serve(settings: Settings)
     defer std.sync.Shared.release_atomic<bool>(move reached)
     provide { http.SseHub.None } {
         scope {
-            let pool = fork { provide { Worker(boot_id) } { workers.run() } }
+            let pool = fork { provide { Worker(boot_id, settings.env) } { workers.run() } }
             defer std.tasks.Task.join_ok(move pool)
             defer workers.close()
             let probe = fork { if !reached.with(|a| a.load(.Acquire)) { await_database(reached) } }

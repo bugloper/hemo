@@ -3,7 +3,7 @@ namespace hemo
 
 /// Everything a test needs around an application:
 /// `provide { MyApp, hemo.Testing } { hemo.testing.get("/") }`.
-pub layer Testing = { std.Log.Null, std.sys.Clock.Fixed, Readiness.Always, Boot.Test, Edge }
+pub layer Testing = { std.Log.Null, std.sys.Clock.Fixed, std.sys.Random.Live, crypto.Unaudited, Secrets.Test, Readiness.Always, Boot.Test, Edge }
 
 /// Sends `req` through the same routing, headers and error handling as a real server.
 /// Controllers run on the calling thread.

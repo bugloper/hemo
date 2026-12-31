@@ -1,6 +1,6 @@
 # Roadmap
 
-Phases 1 and 2 are built and passed their exit tests on macOS arm64. CI runs the tests, then generates, builds and serves an app, on Ubuntu 24.04 x64 and arm64. A phase is finished when its exit test passes. No dates: Blood's rate of change makes them guesses.
+Phases 1 and 2 are built and passed their exit tests on macOS arm64. Phase 3 is built except for password reset, email verification and API tokens. CI runs the tests, then generates, builds and serves an app, on Ubuntu 24.04 x64 and arm64. A phase is finished when its exit test passes. No dates: Blood's rate of change makes them guesses.
 
 | Phase | Scope | Exit test |
 |---|---|---|
@@ -44,7 +44,12 @@ The order is Identity, then observability steps O1 to O3, then deployment, then 
 | Password logins to Postgres | Tested in CI |
 | TLS to Postgres | Not tried |
 | Ubuntu 24.04, x64 and arm64 | Tested in CI, including a generated scaffold app |
-| Observability, deployment, Phases 3 to 6 | Not started |
+| Password hashing, sessions, attempt limit, cross-site protection | Tested, attacked live |
+| `hemo generate auth` | Tested in CI |
+| Permissions | **Minimal:** `require_user` and `authorize` only |
+| Password reset, email verification | Not started; they need mail (Phase 5) |
+| API tokens | Not started |
+| Observability, deployment, Phases 4 to 6 | Not started |
 
 ## Phase 1 results
 
@@ -73,3 +78,12 @@ By the median runs, hemo costs about 20% of throughput here. hemo adds the reque
 | A page of 20 rows with a count (two queries) | 8,280 to 15,544 | 5.8 to 23.5 ms |
 
 The spread between runs is too wide to use these numbers for comparisons.
+
+## Phase 3 results
+
+A release build in production mode, on the same laptop:
+
+- **Guessing:** of 40 simultaneous wrong passwords for one account, 10 were checked and 30 got 429.
+- **Finding accounts:** a failed login took a median of 16.8 ms for a known address and 16.7 ms for an unknown one (64 each, interleaved).
+- **Cross-site:** a login with the right password but another site's `Origin` got 403.
+- **Logs** contained no address or password.

@@ -20,6 +20,7 @@ trap cleanup EXIT
 cd "$app"
 blood pkg lock
 "$hemo" generate scaffold Post title:str body:str?
+"$hemo" generate auth
 blood check --all-errors
 "$hemo" db create
 "$hemo" db migrate
@@ -34,6 +35,8 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do
 done
 curl -fsS "http://127.0.0.1:$PORT/ready"; echo
 curl -fsS -H 'content-type: application/json' -d '{"title":"Hi","body":null}' "http://127.0.0.1:$PORT/posts"; echo
+curl -fsS -o /dev/null -c cookies -H 'content-type: application/json' -d '{"email":"a@example.com","password":"a long password"}' "http://127.0.0.1:$PORT/account"
+curl -fsS -b cookies "http://127.0.0.1:$PORT/account"; echo
 kill -TERM "$server"
 wait "$server"
 server=

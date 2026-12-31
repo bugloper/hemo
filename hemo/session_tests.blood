@@ -1,0 +1,165 @@
+namespace hemo
+
+@derive(http.Api)
+service Door {
+    @http.post(path: "/in/{id}", body_plan: .Worker)
+    fn enter(id: i64) -> http.Response fails { Error }
+    @http.get(path: "/me", body_plan: .Worker)
+    fn me() -> str fails { Error }
+    @http.post(path: "/out", body_plan: .Worker)
+    fn leave() -> http.Response fails { Error }
+}
+
+layer Door.Live: Door needs { sql.Db, Secrets, Current, Identity } {
+    fn enter(id: i64) -> http.Response fails { Error } { sign_in(id, http.Response.status(204))? }
+    fn me() -> str fails { Error } { "${require_user()?}" }
+    fn leave() -> http.Response fails { Error } { sign_out(http.Response.status(204))? }
+}
+
+layer DoorApp: App needs { Database, Secrets } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { let _ = http.ApiTable.register<Door.Http.Routes>(mut b, 0)? }
+    fn handle(context: Context, mut req: http.Request) -> http.Response {
+        let token = session_token(context, req)
+        provide { Current.Of(context), Db, Identity.Session(token), Door.Live, Door.Http.App } { http.App.handle(mut req) }
+    }
+}
+
+fn tables() -> Vec<Migration> {
+    [Migration { version: 1, name: "sessions", up: "CREATE TABLE users (id BIGINT PRIMARY KEY); INSERT INTO users VALUES (1), (2); $SESSION_TABLES", down: "DROP TABLE hemo_attempts, hemo_sessions, users" }]
+}
+
+/// The `name=value` part of a response's cookie.
+fn cookie_of(r: http.TestRes) -> str {
+    let set: str = (r.header("Set-Cookie") ?? "").to_owned()
+    let end = set.find(";") ?? set.len()
+    set[0..end].clone()
+}
+
+fn me(cookie: str) -> http.TestRes needs { http.Exchange } { hemo.testing.call(http.TestReq.get("/me").header("Cookie", cookie)) }
+
+test "passwords: the right one matches, and nothing else does" {
+    provide { std.sys.Host, crypto.awslc.Sys, crypto.awslc.Live, Secrets.Live } {
+        let stored = Secrets.hash_password("correct horse")?
+        assert stored.starts_with("$$argon2id$$v=19$$m=19456,t=2,p=1$$")
+        assert Secrets.verify_password("correct horse", .Some(stored.clone()))?
+        assert !Secrets.verify_password("correct horsf", .Some(stored.clone()))?
+        assert !Secrets.verify_password("correct horse", .None)?
+        assert Secrets.hash_password("correct horse")? != stored
+        assert (try Secrets.verify_password("x", .Some("plain text"))) is .Err(.Internal)
+        // A hash made by one implementation must work in the other, and with the reference tool.
+        assert provide { crypto.Unaudited, Secrets.Live } { Secrets.verify_password("correct horse", .Some(stored.clone()))? }
+    }
+}
+
+test "tokens don't repeat" {
+    provide { std.sys.Host, crypto.Unaudited, Secrets.Live } {
+        let a = Secrets.token()?
+        assert a.len() == 64 && a != Secrets.token()?
+    }
+}
+
+test "sessions: sign in, use, sign out" {
+    provide { TestPlatform } {
+        let url = test_url()?
+        provide { TestDatabase(url, tables()), DoorApp, Testing } {
+            assert hemo.testing.get("/me").status == 401
+            let r = hemo.testing.call(http.TestReq.post("/in/2"))
+            let set = r.header("Set-Cookie") ?? ""
+            assert set.contains("HttpOnly") && set.contains("SameSite=Lax") && set.contains("Path=/")
+            let cookie = cookie_of(r)
+            assert me(cookie).body_text()? == "2"
+            let out = hemo.testing.call(http.TestReq.post("/out").header("Cookie", cookie))
+            assert (out.header("Set-Cookie") ?? "").contains("Max-Age=0")
+            // The old cookie is dead on the server, not just removed from the browser.
+            assert me(cookie).status == 401
+        }
+    }
+}
+
+test "sessions: a token planted before signing in is never used" {
+    provide { TestPlatform } {
+        let url = test_url()?
+        provide { TestDatabase(url, tables()), DoorApp, Testing } {
+            let planted = "session=${"a".repeat(64)}"
+            let r = hemo.testing.call(http.TestReq.post("/in/1").header("Cookie", planted))
+            assert cookie_of(r) != planted
+            assert me(planted).status == 401
+        }
+    }
+}
+
+test "sessions: the database never holds the token, and expired ones stop working" {
+    provide { TestPlatform } {
+        let url = test_url()?
+        provide { TestDatabase(url, tables()), Db, DoorApp, Testing } {
+            let cookie = cookie_of(hemo.testing.call(http.TestReq.post("/in/1")))
+            let token = cookie["session=".len()..cookie.len()]
+            assert sql"SELECT count(*) FROM hemo_sessions WHERE token_digest = $token".scalar<i64>()? == 0
+            let stolen = sql"SELECT token_digest FROM hemo_sessions".scalar<str>()?
+            assert me("session=$stolen").status == 401
+            assert me(cookie).status == 200
+            let _ = sql"UPDATE hemo_sessions SET expires_at = now()".exec()?
+            assert me(cookie).status == 401
+        }
+    }
+}
+
+test "sessions: sign_out_everywhere ends only that user's sessions" {
+    provide { TestPlatform } {
+        let url = test_url()?
+        provide { TestDatabase(url, tables()), Db, DoorApp, Testing } {
+            let a = cookie_of(hemo.testing.call(http.TestReq.post("/in/1")))
+            let b = cookie_of(hemo.testing.call(http.TestReq.post("/in/1")))
+            let other = cookie_of(hemo.testing.call(http.TestReq.post("/in/2")))
+            sign_out_everywhere(1)?
+            assert me(a).status == 401 && me(b).status == 401 && me(other).status == 200
+        }
+    }
+}
+
+test "production cookies need HTTPS and belong to one host" {
+    provide { TestPlatform } {
+        let url = test_url()?
+        provide { TestDatabase(url, tables()), DoorApp, Testing } {
+            provide { Boot.Of(.Production, 1), Edge } {
+                let set = hemo.testing.call(http.TestReq.post("/in/1")).header("Set-Cookie") ?? ""
+                assert set.starts_with("__Host-session=") && set.contains("Secure")
+            }
+        }
+    }
+}
+
+test "attempts: the limit holds, for that account only, until it is cleared" {
+    provide { TestPlatform } {
+        let url = test_url()?
+        provide { TestDatabase(url, tables()), Db } {
+            for _ in 0..10 { count_attempt("a@example.com")? }
+            assert (try count_attempt("a@example.com")) is .Err(.TooMany)
+            count_attempt("b@example.com")?
+            let _ = sql"UPDATE hemo_attempts SET started_at = now() - interval '16 minutes'".exec()?
+            count_attempt("a@example.com")?
+            clear_attempts("a@example.com")?
+            for _ in 0..10 { count_attempt("a@example.com")? }
+        }
+    }
+}
+
+test "another site can't make a browser change anything" {
+    provide { DemoApp, Testing } {
+        check_post("Sec-Fetch-Site", "cross-site", 403)
+        check_post("Sec-Fetch-Site", "same-site", 403)
+        check_post("Sec-Fetch-Site", "same-origin", 201)
+        check_post("Origin", "https://evil.example", 403)
+        check_post("Origin", "null", 403)
+        check_post("Origin", "https://app.example", 201)
+        check_post("X-Nothing", "x", 201)
+        assert hemo.testing.call(http.TestReq.get("/hello/ada").header("Sec-Fetch-Site", "cross-site")).status == 200
+    }
+}
+
+/// Posts with one extra header and checks the status.
+fn check_post(name: str, value: str, status: u16) needs { http.Exchange } {
+    let r = hemo.testing.call(http.TestReq.post("/hello").header("Host", "app.example").header(name, value)
+        .header("Content-Type", "application/json").body_text("{\"name\":\"bo\"}"))
+    assert r.status == status
+}

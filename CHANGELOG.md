@@ -13,4 +13,7 @@
 - `hemo generate model`, `migration` and `scaffold`.
 - `hemo.TestDatabase`, a separate schema for each test.
 - `/ready` waits until the database has answered once.
+- Accounts: `hemo generate auth`, `hemo.Secrets`, sessions, `hemo.require_user`, `hemo.authorize` and a limit on password attempts.
+- State-changing requests from other sites are refused with 403.
+- `hemo.Error.TooMany` (429).
 - `hemo new`, `generate controller`, `server`, `routes` and `test`.

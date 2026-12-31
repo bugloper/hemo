@@ -7,7 +7,9 @@ priv const PACKAGE: str = r#"Package {
     entry: "NAME.main"
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     deps: [
-        Dep { name: "hemo", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "hemo", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        // C code: AWS-LC and Argon2, for hashing passwords.
+        Dep { name: "crypto.awslc", source: .Blood, allow_ffi: true }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "sql", source: .Blood, caps: [.Clock] }
     ]
@@ -55,7 +57,7 @@ pub layer Routes.Live: Routes needs {
     // hemo:handle
 }
 
-pub layer Application: hemo.App needs { hemo.Database } {
+pub layer Application: hemo.App needs { hemo.Database, hemo.Secrets } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         let _ = http.ApiTable.register<Routes.Http.Routes>(mut b, 0)?
     }
@@ -102,7 +104,7 @@ test "the home page welcomes visitors" {
 }
 
 test "every route is safe to serve" {
-    provide { hemo.Database.None, Application } { hemo.check_routes()? }
+    provide { hemo.Database.None, Application, hemo.Testing } { hemo.check_routes()? }
 }
 "#
 
@@ -288,6 +290,185 @@ test "TABLE: reading, and refusing a parent that doesn't exist" {
             assert hemo.testing.get("/TABLE").json<hemo.Page<Thing>>()?.total == 0
             assert hemo.testing.get("/TABLE/1").status == 404
             assert hemo.testing.post("/TABLE", ThingInput { SAMPLE }).status == 409
+        }
+    }
+}
+"#
+
+priv const USER: str = r#"namespace NAME
+
+/// An account. It has no JSON form, so a password hash can't end up in a response: use `Profile`.
+@derive(sql.Table)
+@sql.Table(name: "users")
+pub struct User {
+    pub id: i64,
+    pub email: str,
+    pub password_hash: str,
+    @sql.Table(sql_type: "TIMESTAMPTZ") pub created_at: hemo.Time,
+    @sql.Table(sql_type: "TIMESTAMPTZ") pub updated_at: hemo.Time,
+}
+
+@derive(sql.Row, sql.Params)
+pub struct NewUser { pub email: str, pub password_hash: str }
+
+@derive(sql.Row, sql.Params)
+pub struct NewPassword { pub password_hash: str }
+
+/// What clients see of an account.
+@derive(std.Json)
+pub struct Profile { pub id: i64, pub email: str }
+
+pub fn User.profile(u: User) -> Profile { Profile { id: u.id, email: u.email.clone() } }
+
+/// What someone types to sign up or log in.
+@derive(std.Json)
+pub struct Credentials { pub email: str, pub password: str }
+
+@derive(std.Json)
+pub struct PasswordChange { pub current: str, pub password: str }
+
+/// One spelling per address, so `Ada@x.com ` and `ada@x.com` are the same account.
+pub fn normal_email(raw: str) -> str { std.text.lower(raw.trim()) }
+
+priv fn check_password(mut errors: hemo.Errors, password: str) {
+    errors.check("password", password.len() >= 12, "is too short (at least 12 bytes)")
+    errors.max_bytes("password", password, 1024)
+}
+
+impl hemo.Validate for Credentials {
+    fn validate(input: Self, mut errors: hemo.Errors) {
+        let email = normal_email(input.email)
+        errors.check("email", email.contains("@") && !email.contains(" "), "isn't an email address")
+        errors.max_bytes("email", email, 254)
+        check_password(mut errors, input.password)
+    }
+}
+
+impl hemo.Validate for PasswordChange {
+    fn validate(input: Self, mut errors: hemo.Errors) { check_password(mut errors, input.password) }
+}
+"#
+
+priv const ACCOUNT: str = r#"namespace NAME
+
+@derive(http.Api)
+pub service Account {
+    /// The signed-in account.
+    @http.get(path: "/", body_plan: .Worker)
+    fn show() -> Profile fails { hemo.Error }
+
+    @http.post(path: "/", body_plan: .Worker)
+    @http.body(input)
+    fn sign_up(input: Credentials) -> http.Response fails { hemo.Error, http.Answered }
+
+    @http.post(path: "/session", body_plan: .Worker)
+    @http.body(input)
+    fn log_in(input: Credentials) -> http.Response fails { hemo.Error }
+
+    @http.delete(path: "/session", body_plan: .Worker)
+    fn log_out() -> http.Response fails { hemo.Error }
+
+    /// Ends every other session too.
+    @http.put(path: "/password", body_plan: .Worker)
+    @http.body(input)
+    fn change_password(input: PasswordChange) -> http.Response fails { hemo.Error, http.Answered }
+}
+
+pub layer Account.Live: Account needs { sql.Db, hemo.Secrets, hemo.Identity, hemo.Current } {
+    fn show() -> Profile fails { hemo.Error } { hemo.find<User, i64>(hemo.require_user()?)?.profile() }
+
+    fn sign_up(input: Credentials) -> http.Response fails { hemo.Error, http.Answered } {
+        hemo.check(input)?
+        let password_hash = hemo.Secrets.hash_password(input.password)?
+        let user = hemo.create<User, NewUser>(NewUser { email: normal_email(input.email), password_hash })?
+        hemo.sign_in(user.id, http.Response.json(201, user.profile()))?
+    }
+
+    fn log_in(input: Credentials) -> http.Response fails { hemo.Error } {
+        let email = normal_email(input.email)
+        hemo.count_attempt(email)?
+        let user = hemo.all<User>().where(User.c().email, email).first()?
+        let stored: Option<str> = match user { .Some(u) => .Some(u.password_hash.clone()), .None => .None }
+        // Checked even when there is no such user, so both answers take the same time.
+        let matches = hemo.Secrets.verify_password(input.password, stored)?
+        let .Some(u) = user else { fail .Unauthorized }
+        if !matches { fail .Unauthorized }
+        hemo.clear_attempts(email)?
+        hemo.sign_in(u.id, http.Response.json(200, u.profile()))?
+    }
+
+    fn log_out() -> http.Response fails { hemo.Error } { hemo.sign_out(http.Response.status(204))? }
+
+    fn change_password(input: PasswordChange) -> http.Response fails { hemo.Error, http.Answered } {
+        let user = hemo.find<User, i64>(hemo.require_user()?)?
+        hemo.check(input)?
+        hemo.count_attempt(user.email)?
+        if !hemo.Secrets.verify_password(input.current, .Some(user.password_hash.clone()))? { fail hemo.Error.Forbidden }
+        hemo.clear_attempts(user.email)?
+        let password_hash = hemo.Secrets.hash_password(input.password)?
+        let _ = hemo.update<User, i64, NewPassword>(user.id, NewPassword { password_hash })?
+        hemo.sign_out_everywhere(user.id)?
+        hemo.sign_in(user.id, http.Response.status(204))?
+    }
+}
+"#
+
+priv const ACCOUNT_TESTS: str = r#"namespace NAME
+
+fn cookie_of(r: http.TestRes) -> str {
+    let set: str = (r.header("Set-Cookie") ?? "").to_owned()
+    let end = set.find(";") ?? set.len()
+    set[0..end].clone()
+}
+
+fn ada(password: str) -> Credentials { Credentials { email: "ada@example.com", password: password.clone() } }
+
+fn account(cookie: str) -> u16 needs { http.Exchange } {
+    hemo.testing.call(http.TestReq.get("/account").header("Cookie", cookie)).status
+}
+
+test "account: sign up, log out, log in" {
+    provide { hemo.TestPlatform } {
+        let url = hemo.test_url()?
+        provide { hemo.TestDatabase(url, migrations()), Application, hemo.Testing } {
+            assert hemo.testing.post("/account", ada("short")).status == 422
+            let r = hemo.testing.post("/account", ada("a long password"))
+            assert r.status == 201 && !r.body_text()?.contains("argon2")
+            let cookie = cookie_of(r)
+            assert account(cookie) == 200
+            assert hemo.testing.call(http.TestReq.delete("/account/session").header("Cookie", cookie)).status == 204
+            assert account(cookie) == 401
+
+            assert hemo.testing.post("/account/session", ada("a wrong password")).status == 401
+            let shouted = Credentials { email: " ADA@Example.com", password: "a long password" }
+            assert account(cookie_of(hemo.testing.post("/account/session", shouted))) == 200
+            assert hemo.testing.post("/account", ada("another password")).status == 409
+        }
+    }
+}
+
+test "account: guessing is stopped, even with the right password" {
+    provide { hemo.TestPlatform } {
+        let url = hemo.test_url()?
+        provide { hemo.TestDatabase(url, migrations()), Application, hemo.Testing } {
+            let _ = hemo.testing.post("/account", ada("a long password"))
+            for _ in 0..10 { assert hemo.testing.post("/account/session", ada("a wrong password")).status == 401 }
+            assert hemo.testing.post("/account/session", ada("a long password")).status == 429
+        }
+    }
+}
+
+test "account: changing the password ends other sessions" {
+    provide { hemo.TestPlatform } {
+        let url = hemo.test_url()?
+        provide { hemo.TestDatabase(url, migrations()), Application, hemo.Testing } {
+            let old = cookie_of(hemo.testing.post("/account", ada("a long password")))
+            let other = cookie_of(hemo.testing.post("/account/session", ada("a long password")))
+            let body = std.json.encode(PasswordChange { current: "a long password", password: "a longer password" })
+            let r = hemo.testing.call(http.TestReq.put("/account/password").header("Cookie", old).header("Content-Type", "application/json").body_text(body))
+            assert r.status == 204
+            assert account(cookie_of(r)) == 200 && account(old) == 401 && account(other) == 401
+            assert hemo.testing.post("/account/session", ada("a long password")).status == 401
         }
     }
 }

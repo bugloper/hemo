@@ -13,6 +13,7 @@ pub enum Error {
     NotFound,
     Conflict,
     Invalid,
+    TooMany,
     Unavailable,
     Internal,
 }
@@ -37,6 +38,7 @@ impl http.Status for Error {
             .NotFound => 404,
             .Conflict => 409,
             .Invalid => 422,
+            .TooMany => 429,
             .Unavailable => 503,
             .Internal => 500,
         }

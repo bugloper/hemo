@@ -2,7 +2,7 @@
 
 A batteries-included web framework for [Blood](docs/BLOOD.md). It has Rails' conventions and generators, with the compiler checking the wiring.
 
-> **Experimental. Do not use it in production.** Blood itself says it is not ready for production, and hemo has completed two of six phases. There is no authentication or background work yet. See the [status table](ROADMAP.md#capability-status).
+> **Experimental. Do not use it in production.** Blood itself says it is not ready for production, and hemo is unfinished: there is no background work, mail or password reset yet. See the [status table](ROADMAP.md#capability-status).
 
 ## Start
 
@@ -87,6 +87,31 @@ sql.tx(|mut tx: sql.Tx| -> i64 {
 `hemo generate migration NAME` adds a file with an `up` and a `down`. Each migration runs in a transaction, and servers that migrate at the same time take turns. A migration older than the newest applied one is refused, so after merging a branch, give yours a newer version.
 
 `hemo db create|drop|migrate|rollback|status` manages the schema. A built app does the same with `bin/app db migrate`. `db drop` refuses to run when `HEMO_ENV` is `production`.
+
+## Accounts
+
+`hemo generate auth` adds a `User` model, its tables and an `/account` controller:
+
+| Request | Does |
+|---|---|
+| `POST /account` | Signs up and logs in |
+| `GET /account` | Shows the signed-in account |
+| `POST /account/session` | Logs in |
+| `DELETE /account/session` | Logs out |
+| `PUT /account/password` | Changes the password and ends every other session |
+
+In any action, on a layer that `needs { hemo.Identity }`:
+
+```blood
+let id = hemo.require_user()?                  // or 401
+hemo.authorize(post.author_id == id)?          // or 403
+```
+
+- **Passwords** are hashed with Argon2id. The code is yours to change in `app/models/user.blood`.
+- **Sessions** last 14 days and are kept in Postgres, which holds only a hash of each token.
+- **Guessing** stops after 10 attempts on one account in 15 minutes, with 429. The cost is that someone can deliberately lock an account's login for that long; existing sessions keep working. hemo doesn't limit by address, so do that in your proxy.
+- **Other sites** can't make a browser change anything: hemo refuses such requests with 403. This covers every route, not just accounts, so a browser app on another domain can't call the API.
+- **Signing up** with a taken address answers 409, which reveals that it has an account.
 
 ## Tests
 

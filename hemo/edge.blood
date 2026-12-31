@@ -22,8 +22,20 @@ pub layer Boot.Test: Boot {
     fn id() -> u64 { 1 }
 }
 
-priv fn context_of(boot_id: u64, meta: http.RequestMeta) -> Context {
-    Context { boot_id, number: meta.request_id }
+priv fn context_of(boot_id: u64, env: Env, meta: http.RequestMeta) -> Context {
+    Context { boot_id, number: meta.request_id, env }
+}
+
+/// Whether a browser sent this request from another site's page. Such a request carries the user's
+/// cookies, so it may read but never change anything. Every current browser sends `Sec-Fetch-Site`;
+/// `Origin` covers older ones. Other programs send neither, and don't hold a user's cookies.
+priv fn is_cross_site(req: http.Request) -> bool {
+    match req.method() { .Get | .Head | .Options => return false, _ => () }
+    if req.header("Sec-Fetch-Site") is .Some(site) { return site != "same-origin" && site != "none" }
+    let .Some(origin) = req.header("Origin") else { return false }
+    let host = std.text.ascii_lower_str(req.header("Host") ?? "")
+    let from = std.text.ascii_lower_str(origin)
+    from != "http://$host" && from != "https://$host"
 }
 
 pub fn method_name(m: http.Method) -> str {
@@ -43,13 +55,15 @@ pub fn method_name(m: http.Method) -> str {
 
 /// Runs the application and writes one log line. The query string is left out because it often
 /// carries secrets.
-priv fn answer(boot_id: u64, meta: http.RequestMeta, mut req: http.Request) -> http.Response needs { App, std.Log, std.sys.Clock } {
+priv fn answer(boot_id: u64, env: Env, meta: http.RequestMeta, mut req: http.Request) -> http.Response needs { App, std.Log, std.sys.Clock } {
     let started = std.sys.Clock.now()
-    let context = context_of(boot_id, meta)
+    let context = context_of(boot_id, env, meta)
     let response = if req.match_status == 405 {
         http.Response.status_problem(405).with_header("Allow", req.allow)
     } else if req.match_status == 404 || req.route_id == http.NO_ROUTE {
         http.Response.status_problem(404)
+    } else if is_cross_site(req) {
+        http.Response.status_problem(403)
     } else {
         App.handle(context, mut req)
     }
@@ -88,7 +102,7 @@ pub layer Edge: http.Exchange needs { App, Boot, Readiness, std.Log, std.sys.Clo
         .Reply(match meta.route_id {
             UP_ID => http.Response.text(200, "ok"),
             READY_ID => if Readiness.ready() { http.Response.text(200, "ready") } else { http.Response.text(503, "not ready") },
-            _ => answer(Boot.id(), meta, mut req),
+            _ => answer(Boot.id(), Boot.env(), meta, mut req),
         })
     }
 
@@ -96,7 +110,7 @@ pub layer Edge: http.Exchange needs { App, Boot, Readiness, std.Log, std.sys.Clo
         // `answer` has already set the id on anything it logged. A failure without one was refused
         // by the server itself (overload, body too large, bad request), so it is logged here.
         if head.header("X-Request-Id") is .None {
-            let id = context_of(Boot.id(), meta).request_id()
+            let id = context_of(Boot.id(), Boot.env(), meta).request_id()
             if head.status >= 400 {
                 std.Log.log(.Warn, "hemo.request", "refused before reaching the app", [
                     .Uint("status", head.status.to_u64()),

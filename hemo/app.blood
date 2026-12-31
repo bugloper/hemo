@@ -7,6 +7,7 @@ pub struct Context {
     /// Unguessable per-process part of every request id.
     priv boot_id: u64,
     priv number: u64,
+    priv env: Env,
 }
 
 /// The id sent to the client as `X-Request-Id` and written on the request's log line.
@@ -28,8 +29,10 @@ pub shareable service App {
 /// The current request, for controllers and anything they call.
 pub service Current {
     fn request_id() -> str
+    fn env() -> Env
 }
 
 pub layer Current.Of(context: Context): Current {
     fn request_id() -> str { context.request_id() }
+    fn env() -> Env { context.env }
 }

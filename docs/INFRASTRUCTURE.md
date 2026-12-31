@@ -43,7 +43,7 @@ Blood says its TLS and cryptography are unaudited, so production security must n
 | Your machine to server | OpenSSH |
 | Cloud APIs | OpenTofu |
 | State files | OpenTofu's own state encryption, available since 1.7 **[D]** |
-| App to Postgres on the same server | Loopback only. The password exchange uses Blood's code, so the listener must not be reachable from outside |
+| App to Postgres on the same server | Loopback only. The password exchange goes through Blood's unaudited bindings to AWS-LC, so the listener must not be reachable from outside |
 | **App to a managed or remote database** | **Needs TLS.** Use PgBouncer on the app server to make that connection with OpenSSL; the app speaks to it over loopback. hemo sends its statement timeout as a connection option, which PgBouncer may refuse, so this needs a test |
 
 This doesn't make Blood ready for production. Its own documentation says not to use it there, and a crash in one request still stops the process. hemo should repeat that at the first production deploy.
