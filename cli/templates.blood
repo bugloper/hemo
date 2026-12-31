@@ -176,6 +176,11 @@ APP_URL=http://127.0.0.1:3000
 # Without SMTP_URL, development writes emails to the log, and production can't send any.
 # SMTP_URL=smtps://user:password@smtp.example.com:465
 # MAIL_FROM=app@example.com
+
+# Sends traces, logs and metrics to Grafana. `hemo observe` starts one at this address.
+# OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318
+# Sends failed requests to Sentry.
+# SENTRY_DSN=https://KEY@HOST/PROJECT
 "#
 
 priv const GITIGNORE: str = ".blood/\n.env\n/bin/\n/storage/\n/infra/.state/\n"

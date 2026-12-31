@@ -76,3 +76,10 @@ Made while adding files and the cache:
 50. **hemo decides a file's type from its content,** and only images and PDFs open in the browser. The browser's claim is an attacker's to choose.
 51. **One size limit for all requests.** Blood can lower the limit for one route but not raise it, and holds a body in memory.
 52. **The cache is in memory.** A deployed app is one process today, so a shared cache would cost a network trip for nothing.
+
+Made while adding export and profiling:
+
+53. **hemo writes the OTLP and Sentry bodies itself.** It already holds each finished request, so Blood's `otel` package would record everything a second time.
+54. **Failed requests go to Sentry in its own event format.** Sentry groups those into issues, and hemo sends its own grouping so both sides agree.
+55. **Exported data is dropped, never queued without limit,** when the other side is down. The app matters more.
+56. **`hemo profile` uses the system's profiler,** `sample` on macOS and `perf` on Linux. `blood profile` starts the program itself, more than once, which doesn't suit a server.

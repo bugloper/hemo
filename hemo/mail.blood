@@ -53,7 +53,14 @@ priv fn parse_smtp(url: str) -> Option<Smtp> {
 }
 
 /// This machine, where a relay or a development mailbox may listen without TLS.
-priv fn is_loopback(host: str) -> bool { host == "localhost" || host.starts_with("127.") }
+/// Exactly an address of this machine: `127.0.0.1.example.com` is somewhere else.
+priv fn is_loopback(host: str) -> bool {
+    if host == "localhost" { return true }
+    let parts = host.split(".")
+    if parts.len() != 4 || parts[0] != "127" { return false }
+    for p in parts { if p.is_empty() || p.len() > 3 || (p.parse_u64() ?? 256) > 255 { return false } }
+    true
+}
 
 /// Whether `s` can stand between `<` and `>` in SMTP without changing what the server is told.
 priv fn is_address(s: str) -> bool {

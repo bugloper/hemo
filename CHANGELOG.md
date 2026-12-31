@@ -25,6 +25,10 @@
 - File uploads: `hemo.read_upload_form`, `save_file`, `send_file`, and storage in a folder or in S3 (`HEMO_STORAGE`).
 - `hemo.cached` and `hemo.Cache`.
 - **Changed:** `main.blood` must provide `hemo.Storage.Of(settings)` if the app uses files, and `hemo db migrate` creates `hemo_files`.
+- Export to Grafana (`OTEL_EXPORTER_OTLP_ENDPOINT`) and Sentry (`SENTRY_DSN`), and `hemo observe`, which starts Grafana locally with a dashboard and alert rules.
+- `hemo profile PATH` shows which functions use the processor.
+- Issues show the releases they were first and last seen in. **Run `hemo setup` again before the next deploy to your own server,** or releases stay unnamed.
+- **Fixed:** `smtp://` without TLS was allowed to a host such as `127.0.0.1.example.com`, which is not this machine.
 - TLS now runs on AWS-LC instead of Blood's own code. Apps need `tls.awslc` in their `package.blood`, and the two grants in `workspace.blood` must go.
 - **Changed:** `hemo.Identity.Session(hemo.session_token(...))` is now `hemo.Identity.Of(hemo.credentials(...))`. `hemo.SESSION_TABLES` gained two tables, so an app that already ran that migration must add `hemo_tokens` and `hemo_links` in a new one.
 - `hemo new`, `generate controller`, `server`, `routes` and `test`.

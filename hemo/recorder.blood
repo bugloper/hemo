@@ -3,11 +3,17 @@ namespace hemo
 
 /// One statement a request ran. `sql` has placeholders, never values.
 @derive(std.Json, Eq, Show)
-pub struct QueryRecord { pub sql: str, pub us: u64, pub failed: bool }
+pub struct QueryRecord {
+    pub sql: str,
+    pub us: u64,
+    pub failed: bool,
+    /// How far into the request it started.
+    pub after_us: u64 = 0,
+}
 
 /// One line a request logged.
 @derive(std.Json, Eq, Show)
-pub struct LogRecord { pub level: str, pub text: str }
+pub struct LogRecord { pub level: str, pub text: str, pub after_us: u64 = 0 }
 
 /// One finished request.
 @derive(Eq, Show)
@@ -17,6 +23,8 @@ pub struct RequestRecord {
     /// The route's pattern, such as `/posts/{id}`. The path itself may identify people.
     pub route: str,
     pub status: u16,
+    /// Since 1970.
+    pub started_ns: i64 = 0,
     pub us: u64,
     pub db_us: u64,
     pub query_count: u64,
@@ -55,7 +63,10 @@ priv const MAX_DETAILS: u64 = 100
 /// What has happened since the last save.
 pub struct Recorded { pub requests: Vec<RequestRecord>, pub routes: Vec<RouteTotals> }
 
-priv struct Open { priv db_us: u64, priv query_count: u64, priv queries: Vec<QueryRecord>, priv logs: Vec<LogRecord> }
+/// Totals since the process started.
+pub struct Totals { pub routes: Vec<RouteTotals>, pub refused: u64, pub dropped: u64 }
+
+priv struct Open { priv started_ns: i64, priv db_us: u64, priv query_count: u64, priv queries: Vec<QueryRecord>, priv logs: Vec<LogRecord> }
 
 priv struct Memory {
     /// Requests in progress. A worker thread runs one request at a time, so its id names the request.
@@ -85,6 +96,7 @@ pub shareable service Recorder {
     fn take() -> Recorded
     /// Prometheus text.
     fn metrics() -> str
+    fn totals() -> Totals { Totals { routes: [], refused: 0, dropped: 0 } }
 }
 
 priv fn new_memory() -> std.sync.Shared<std.sync.Mutex<Memory>> {
@@ -112,7 +124,8 @@ priv fn add_to(mut totals: Map<str, RouteTotals>, r: RequestRecord) {
 }
 
 priv fn Memory.finish(mut m: Memory, thread: u64, move r: RequestRecord) {
-    let Open { db_us, query_count, queries, logs } = m.open.take_or(thread, Open { db_us: 0, query_count: 0, queries: [], logs: [] })
+    let Open { started_ns, db_us, query_count, queries, logs } = m.open.take_or(thread, Open { started_ns: 0, db_us: 0, query_count: 0, queries: [], logs: [] })
+    r.started_ns = started_ns
     r.db_us = db_us
     r.query_count = query_count
     r.queries = queries
@@ -165,9 +178,9 @@ priv fn change_open(held: std.sync.Shared<std.sync.Mutex<Memory>>, change: (mut 
     held.with_mutex(|mut m| { if m.open.index_of_opt(thread) is .Some(i) { m.open.with_value_mut(i, change) } })
 }
 
-priv fn begin_in(held: std.sync.Shared<std.sync.Mutex<Memory>>) {
+priv fn begin_in(held: std.sync.Shared<std.sync.Mutex<Memory>>, started_ns: i64) {
     let thread = std.perf.thread_id()
-    held.with_mutex(|mut m| { let _ = m.open.put(thread, Open { db_us: 0, query_count: 0, queries: [], logs: [] }) })
+    held.with_mutex(|mut m| { let _ = m.open.put(thread, Open { started_ns, db_us: 0, query_count: 0, queries: [], logs: [] }) })
 }
 
 priv fn finish_in(held: std.sync.Shared<std.sync.Mutex<Memory>>, id: str, method: str, route: str, status: u16, us: u64) {
@@ -184,24 +197,30 @@ priv fn take_from(held: std.sync.Shared<std.sync.Mutex<Memory>>) -> Recorded {
     })
 }
 
-pub layer Recorder.Live: Recorder {
+/// Microseconds from one time to a later one.
+priv fn between(from: i64, to: i64) -> u64 { if to > from { ((to - from) / 1_000).to_u64() } else { 0 } }
+
+pub layer Recorder.Live: Recorder needs { std.sys.Clock } {
     let memory: std.sync.Shared<std.sync.Mutex<Memory>> = new_memory()
     defer close_memory(move memory)
 
-    fn begin() { begin_in(memory) }
+    fn begin() { begin_in(memory, std.time.wall_ns()) }
     fn query(sql_text: str, us: u64, failed: bool) {
+        let now = std.time.wall_ns()
         change_open(memory, |mut o| {
             o.db_us += us
             o.query_count += 1
-            if o.queries.len() < MAX_DETAILS { o.queries.push(QueryRecord { sql: sql_text.clone(), us, failed }) }
+            if o.queries.len() < MAX_DETAILS { o.queries.push(QueryRecord { sql: sql_text.clone(), us, failed, after_us: between(o.started_ns, now).saturating_sub(us) }) }
         })
     }
     fn note(level: str, text: str) {
-        change_open(memory, |mut o| { if o.logs.len() < MAX_DETAILS { o.logs.push(LogRecord { level: level.clone(), text: text.clone() }) } })
+        let now = std.time.wall_ns()
+        change_open(memory, |mut o| { if o.logs.len() < MAX_DETAILS { o.logs.push(LogRecord { level: level.clone(), text: text.clone(), after_us: between(o.started_ns, now) }) } })
     }
     fn finish(id: str, method: str, route: str, status: u16, us: u64) { finish_in(memory, id, method, route, status, us) }
     fn refused() { memory.with_mutex(|mut m| { m.refused += 1 }) }
     fn take() -> Recorded { take_from(memory) }
+    fn totals() -> Totals { memory.with_mutex(|mut m| -> Totals { Totals { routes: m.totals.clone().values(), refused: m.refused, dropped: m.dropped } }) }
     fn metrics() -> str { memory.with_mutex(|mut m| -> str { m.metrics() }) }
 }
 

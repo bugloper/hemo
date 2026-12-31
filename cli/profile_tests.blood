@@ -1,0 +1,35 @@
+namespace hemo_cli
+
+test "profile: names lose what the compiler added" {
+    assert plain_name("blood$$http_http.BoundServer.run_a2e1ad38c980478ed97923824f4$$7b7a07ac") == "http.BoundServer.run"
+    assert plain_name("blood$$sql.pg_sql.pg.pool_run_df30c5c4d53670b3ca7f7d76ba40$$f9c7") == "sql.pg.pool_run"
+    assert plain_name("blood$$my_app_my_app.slow_part$$f9c7") == "my_app.slow_part"
+    assert plain_name("__recvfrom") == "__recvfrom" && plain_name("") == ""
+}
+
+test "profile: macOS and Linux output give the same answer" {
+    let mac = """
+        Analysis of sampling
+        Call graph:
+            10 Thread_1
+            + 10 blood$$shop_shop.main$$aa  (in shop) + 80  [0x1]  main.blood:7
+            +   7 blood$$shop_shop.slow$$bb  (in shop) + 1  [0x2]
+            +   ! 5 blood$$std_std.hash$$cc  (in shop) + 1  [0x3]
+            +   3 __ulock_wait2  (in libsystem) + 8  [0x4]
+
+        Total number in stack (recursive counted multiple, when >=5):
+                99       ignored
+        """
+    let p = read_sample(mac)
+    // The three samples spent waiting don't count.
+    assert p.total == 7 && p.own.lookup("shop.slow") == .Some(2) && p.own.lookup("std.hash") == .Some(5)
+    assert p.within.lookup("shop.main") == .Some(7) && p.within.lookup("shop.slow") == .Some(7)
+    let one = "  9 [unknown]\n  1 blood$$std_std.hash$$cc\n  2 blood$$shop_shop.slow$$bb\n  3 blood$$shop_shop.main$$aa\n\n"
+    let two = "  2 blood$$shop_shop.slow$$bb\n  3 blood$$shop_shop.main$$aa\n\n"
+    let q = read_perf("${one.repeat(5)}${two.repeat(2)}")
+    assert q.total == 7 && q.own.lookup("std.hash") == .Some(5) && q.within.lookup("shop.slow") == .Some(7)
+    let report = describe(p, "shop")
+    assert report.contains(" 100.0%  shop.slow\n") && report.contains("  71.4%  std.hash\n") && report.contains("  28.5%  shop.slow\n")
+    assert flame_graph(q).contains("<title>std.hash, 71.4%</title>")
+    assert read_sample("").total == 0 && read_perf("\n\n").total == 0
+}

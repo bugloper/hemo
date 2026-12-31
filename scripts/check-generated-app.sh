@@ -1,5 +1,6 @@
 #!/bin/sh
 # Generates an app outside this checkout, tests it, serves a release build and stops it.
+# With `export`, it also starts `hemo observe` and looks for the app's requests there (needs Docker).
 # Needs bin/hemo, and TEST_DATABASE_URL for a server where it may create and drop databases.
 set -eu
 hemo="$(cd "$(dirname "$0")/.." && pwd)/bin/hemo"
@@ -48,4 +49,9 @@ curl -fsS "http://127.0.0.1:$PORT/metrics" | grep -q '^hemo_queries_total{method
 kill -TERM "$server"
 wait "$server" || { cat server.log; exit 1; }
 server=
+if [ "${1:-}" = export ]; then
+    "$hemo" observe
+    "$hemo" db rollback
+    python3 "$(dirname "$hemo")/../scripts/check-export.py" ./bin/smoke
+fi
 echo "generated app: ok"

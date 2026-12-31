@@ -1,0 +1,248 @@
+/// Sending what the recorder holds to Grafana (over OTLP) and to Sentry. Nothing waits for this:
+/// if the other side is slow or down, data is dropped.
+namespace hemo
+
+priv struct Sentry { priv url: str, priv key: str }
+
+priv struct Export {
+    /// Without a slash at the end; empty for none.
+    priv otlp: str,
+    priv headers: Vec<(str, str)>,
+    priv sentry: Option<Sentry>,
+    priv service: str,
+    priv env: str,
+    priv release: str,
+    priv started_ns: i64,
+}
+
+/// `https://KEY@HOST/PROJECT`, with anything before the project kept.
+priv fn parse_dsn(raw: str) -> Option<Sentry> {
+    let halves = raw.split("://")
+    if halves.len() != 2 { return .None }
+    let parts = halves[1].split("@")
+    if parts.len() != 2 { return .None }
+    let place = parts[1].split("/")
+    let key: str = parts[0].split(":").get_cloned(0) ?? ""
+    let project: str = place[place.len() - 1].clone()
+    if place.len() < 2 || !is_simple(key, "") || !is_simple(project, "") { return .None }
+    let before: str = parts[1][0..parts[1].len() - project.len()].clone()
+    let url = "${halves[0]}://${before}api/$project/envelope/"
+    if is_safe_url(url) { .Some(Sentry { url, key }) } else { .None }
+}
+
+/// Encrypted, or on this machine.
+priv fn is_safe_url(url: str) -> bool {
+    if url.starts_with("https://") { return url.len() > 8 }
+    if !url.starts_with("http://") { return false }
+    let rest: str = url[7..url.len()].clone()
+    let host: str = rest.split("/").get_cloned(0) ?? ""
+    is_loopback(host.split(":").get_cloned(0) ?? "")
+}
+
+/// Why the export settings can't be used, if they can't.
+priv fn export_problem(s: Settings) -> Option<str> {
+    let otlp: str = s.otlp_endpoint.clone()
+    let dsn: str = s.sentry_dsn.expose().to_owned()
+    if !otlp.is_empty() && !is_safe_url(otlp) { return .Some("OTEL_EXPORTER_OTLP_ENDPOINT must be an https:// URL, or http:// on this machine") }
+    if !dsn.is_empty() && parse_dsn(dsn) is .None { return .Some("SENTRY_DSN must look like https://KEY@HOST/PROJECT") }
+    .None
+}
+
+/// Where to send, or `.None` if nowhere is set.
+priv fn export_of(s: Settings, started_ns: i64) -> Option<Export> {
+    let otlp: str = s.otlp_endpoint.clone()
+    if otlp.ends_with("/") { otlp = otlp[0..otlp.len() - 1].clone() }
+    let sentry = parse_dsn(s.sentry_dsn.expose().to_owned())
+    if otlp.is_empty() && sentry is .None { return .None }
+    let headers: Vec<(str, str)> = []
+    let given: str = s.otlp_headers.expose().to_owned()
+    for pair in given.split(",") {
+        let at = pair.find("=") catch { _ => continue }
+        headers.push((pair[0..at].trim(), decoded(pair[at + 1..pair.len()].trim()) ?? ""))
+    }
+    .Some(Export { otlp, headers, sentry, service: s.service_name.clone(), env: env_name(s.env), release: s.release.clone(), started_ns })
+}
+
+priv fn env_name(e: Env) -> str { match e { .Development => "development", .Test => "test", .Production => "production" } }
+
+priv fn quoted(s: str) -> str { std.json.encode(s.clone()) }
+priv fn text_attr(name: str, value: str) -> str { "{\"key\":${quoted(name)},\"value\":{\"stringValue\":${quoted(value)}}}" }
+priv fn int_attr(name: str, value: u64) -> str { "{\"key\":${quoted(name)},\"value\":{\"intValue\":\"$value\"}}" }
+
+priv fn resource(e: Export) -> str {
+    "{\"attributes\":[${text_attr("service.name", e.service)},${text_attr("service.version", e.release)},${text_attr("deployment.environment.name", e.env)}]}"
+}
+
+/// A request's id as a trace id: the same digits, filled up to 32.
+priv fn trace_id(request_id: str) -> str {
+    let parts = request_id.split("-")
+    if parts.len() != 2 || parts[0].len() != 16 || parts[1].len() > 16 { return token_digest(request_id)[0..32].clone() }
+    "${parts[0]}${"0".repeat(16 - parts[1].len())}${parts[1]}"
+}
+
+/// Span 0 is the request, and its statements follow.
+priv fn span_id(request_id: str, n: u64) -> str { token_digest("$request_id/$n")[0..16].clone() }
+
+priv fn spans_of(r: RequestRecord) -> Vec<str> {
+    let trace = trace_id(r.id)
+    let root = span_id(r.id, 0)
+    let failed = if r.status >= 500 { ",\"status\":{\"code\":2,\"message\":${quoted(title_of(r))}}" } else { "" }
+    let attributes = std.text.join([text_attr("hemo.request_id", r.id), text_attr("http.request.method", r.method), text_attr("http.route", r.route), int_attr("http.response.status_code", r.status.to_u64()), int_attr("hemo.query_count", r.query_count)], ",")
+    let end = r.started_ns + (r.us * 1_000).to_i64()
+    let out: Vec<str> = ["{\"traceId\":\"$trace\",\"spanId\":\"$root\",\"name\":${quoted("${r.method} ${r.route}")},\"kind\":2,\"startTimeUnixNano\":\"${r.started_ns}\",\"endTimeUnixNano\":\"$end\",\"attributes\":[$attributes]$failed}"]
+    let n: u64 = 0
+    for q in r.queries {
+        n += 1
+        let from = r.started_ns + (q.after_us * 1_000).to_i64()
+        let to = from + (q.us * 1_000).to_i64()
+        let bad = if q.failed { ",\"status\":{\"code\":2}" } else { "" }
+        let what: str = q.sql.trim().split(" ").get_cloned(0) ?? "query"
+        out.push("{\"traceId\":\"$trace\",\"spanId\":\"${span_id(r.id, n)}\",\"parentSpanId\":\"$root\",\"name\":${quoted(what)},\"kind\":3,\"startTimeUnixNano\":\"$from\",\"endTimeUnixNano\":\"$to\",\"attributes\":[${text_attr("db.system.name", "postgresql")},${text_attr("db.query.text", q.sql)}]$bad}")
+    }
+    out
+}
+
+priv fn severity(level: str) -> u64 { match level { "trace" => 1, "debug" => 5, "info" => 9, "warn" => 13, _ => 17 } }
+
+priv fn logs_of(r: RequestRecord) -> Vec<str> {
+    [
+        "{\"timeUnixNano\":\"${r.started_ns + (l.after_us * 1_000).to_i64()}\",\"severityNumber\":${severity(l.level)},\"severityText\":${quoted(l.level)},\"body\":{\"stringValue\":${quoted(l.text)}},\"traceId\":\"${trace_id(r.id)}\",\"spanId\":\"${span_id(r.id, 0)}\",\"attributes\":[${text_attr("hemo.request_id", r.id)},${text_attr("http.route", r.route)}]}"
+        for l in r.logs
+    ]
+}
+
+priv fn traces_body(e: Export, all: [RequestRecord]) -> str {
+    let spans: Vec<str> = []
+    for r in all { for s in spans_of(r) { spans.push(s.clone()) } }
+    "{\"resourceSpans\":[{\"resource\":${resource(e)},\"scopeSpans\":[{\"scope\":{\"name\":\"hemo\"},\"spans\":[${std.text.join(spans, ",")}]}]}]}"
+}
+
+priv fn logs_body(e: Export, all: [RequestRecord]) -> str {
+    let lines: Vec<str> = []
+    for r in all { for l in logs_of(r) { lines.push(l.clone()) } }
+    "{\"resourceLogs\":[{\"resource\":${resource(e)},\"scopeLogs\":[{\"scope\":{\"name\":\"hemo\"},\"logRecords\":[${std.text.join(lines, ",")}]}]}]}"
+}
+
+/// The same numbers under the same names as `/metrics`, once a collector has turned them into
+/// Prometheus names.
+priv fn metrics_body(e: Export, all: Totals, now: i64) -> str {
+    let durations: Vec<str> = []
+    let errors: Vec<str> = []
+    let queries: Vec<str> = []
+    let query_time: Vec<str> = []
+    let time = "\"startTimeUnixNano\":\"${e.started_ns}\",\"timeUnixNano\":\"$now\""
+    for t in all.routes {
+        let point = "$time,\"attributes\":[${text_attr("method", t.method)},${text_attr("route", t.route)}]"
+        let rest = t.count
+        let counts: Vec<str> = []
+        for b in t.buckets { counts.push("\"$b\""); rest -= b }
+        counts.push("\"$rest\"")
+        durations.push("{$point,\"count\":\"${t.count}\",\"sum\":${seconds(t.us)},\"bucketCounts\":[${std.text.join(counts, ",")}],\"explicitBounds\":[${std.text.join(BUCKET_NAMES.to_vec(), ",")}]}")
+        errors.push("{$point,\"asInt\":\"${t.errors}\"}")
+        queries.push("{$point,\"asInt\":\"${t.queries}\"}")
+        query_time.push("{$point,\"asDouble\":${seconds(t.db_us)}}")
+    }
+    let metrics = std.text.join([
+        "{\"name\":\"hemo.request.duration\",\"unit\":\"s\",\"histogram\":{\"aggregationTemporality\":2,\"dataPoints\":[${std.text.join(durations, ",")}]}}",
+        counter("hemo.request.errors", "", std.text.join(errors, ",")),
+        counter("hemo.queries", "", std.text.join(queries, ",")),
+        counter("hemo.query", "s", std.text.join(query_time, ",")),
+        counter("hemo.requests.refused", "", "{$time,\"asInt\":\"${all.refused}\"}"),
+        counter("hemo.records.dropped", "", "{$time,\"asInt\":\"${all.dropped}\"}"),
+    ], ",")
+    "{\"resourceMetrics\":[{\"resource\":${resource(e)},\"scopeMetrics\":[{\"scope\":{\"name\":\"hemo\"},\"metrics\":[$metrics]}]}]}"
+}
+
+priv fn counter(name: str, unit: str, points: str) -> str {
+    "{\"name\":\"$name\",\"unit\":\"$unit\",\"sum\":{\"aggregationTemporality\":2,\"isMonotonic\":true,\"dataPoints\":[$points]}}"
+}
+
+priv fn unix_seconds(ns: i64) -> str { let ms = "${1_000 + ns / 1_000_000 % 1_000}"; "${ns / 1_000_000_000}.${ms[1..4]}" }
+
+/// One failed request as a Sentry event. Issues there are grouped as in `/hemo`.
+priv fn sentry_body(e: Export, r: RequestRecord) -> str {
+    let id = trace_id(r.id)
+    let crumbs: Vec<(u64, str)> = []
+    for q in r.queries { crumbs.push((q.after_us, "{\"timestamp\":${unix_seconds(r.started_ns + (q.after_us * 1_000).to_i64())},\"type\":\"query\",\"category\":\"query\",\"message\":${quoted(q.sql)}}")) }
+    for l in r.logs { crumbs.push((l.after_us, "{\"timestamp\":${unix_seconds(r.started_ns + (l.after_us * 1_000).to_i64())},\"category\":\"log\",\"level\":${quoted(if l.level == "warn" { "warning" } else { l.level })},\"message\":${quoted(l.text)}}")) }
+    crumbs.sort_by(|a, b| a.0.cmp(b.0))
+    let steps: Vec<str> = [c.1.clone() for c in crumbs]
+    let title = title_of(r)
+    let event = std.text.join([
+        "{\"event_id\":\"$id\"", "\"timestamp\":${unix_seconds(r.started_ns + (r.us * 1_000).to_i64())}", "\"platform\":\"other\"", "\"level\":\"error\"", "\"logger\":\"hemo\"",
+        "\"environment\":${quoted(e.env)}", if e.release.is_empty() { "\"sdk\":{\"name\":\"hemo\",\"version\":\"0.1.0\"}" } else { "\"release\":${quoted(e.release)}" },
+        "\"transaction\":${quoted("${r.method} ${r.route}")}", "\"fingerprint\":[\"${fingerprint(r)}\"]",
+        "\"tags\":{\"request_id\":${quoted(r.id)},\"status\":\"${r.status}\"}",
+        "\"contexts\":{\"trace\":{\"trace_id\":\"$id\",\"span_id\":\"${span_id(r.id, 0)}\"}}",
+        "\"exception\":{\"values\":[{\"type\":${quoted(general(title))},\"value\":${quoted(title)}}]}",
+        "\"breadcrumbs\":{\"values\":[${std.text.join(steps, ",")}]}}",
+    ], ",")
+    "{\"event_id\":\"$id\"}\n{\"type\":\"event\",\"length\":${event.len()}}\n$event\n"
+}
+
+/// Sends one body, and says why it failed.
+priv fn post_out(url: str, kind: str, headers: [(str, str)], body: str) -> Option<str>
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls }
+{
+    let req = http.ClientRequest.post(url).with_bytes_body(std.bytes.of_str(body)).with_timeout(http.ClientTimeout { connect_ms: 2_000, headers_ms: 5_000, total_ms: 5_000, idle_ms: 5_000 })
+    req = req.with_header("Content-Type", kind) catch { _ => return .Some("bad header") }
+    for h in headers { req = req.with_header(h.0, h.1) catch { _ => return .Some("a header in OTEL_EXPORTER_OTLP_HEADERS isn't valid") } }
+    let answer = provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: url.starts_with("http://"), allow_private_ips: true }) } { try http.Client.execute(req) }
+    match answer {
+        .Ok(r) => if r.status < 300 { .None } else { .Some("it answered ${r.status}: ${first_of(r.body, 200)}") },
+        .Err(e) => .Some(e.describe()),
+    }
+}
+
+/// Sends requests everywhere they should go. Returns the first problem.
+priv fn send_records(e: Export, all: [RequestRecord]) -> Option<str>
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls }
+{
+    if all.is_empty() { return .None }
+    let problem: Option<str> = .None
+    if !e.otlp.is_empty() {
+        problem = post_out("${e.otlp}/v1/traces", "application/json", e.headers, traces_body(e, all))
+        if problem is .None { problem = post_out("${e.otlp}/v1/logs", "application/json", e.headers, logs_body(e, all)) }
+    }
+    if e.sentry is .Some(s) {
+        let sent: u64 = 0
+        for r in all {
+            // A burst of failures is one problem, so its first few events are enough.
+            if r.status < 500 || sent >= 10 { continue }
+            sent += 1
+            let failure = post_out(s.url, "application/x-sentry-envelope", [("X-Sentry-Auth", "Sentry sentry_version=7, sentry_client=hemo/0.1.0, sentry_key=${s.key}")], sentry_body(e, r))
+            if failure is .Some(why) { problem = .Some("Sentry: $why"); break }
+        }
+    }
+    problem
+}
+
+/// Adds to the requests on their way out. When there are too many, new ones are left out.
+priv fn queue_out(held: std.sync.Shared<std.sync.Mutex<Vec<RequestRecord>>>, all: [RequestRecord]) {
+    held.with_mutex(|mut q| { for r in all { if q.len() < MAX_WAITING { q.push(r.clone()) } } })
+}
+
+/// Sends every two seconds, and totals every 15, until cancelled. `alone` is for an app without a
+/// database, where nothing else empties the recorder.
+priv fn keep_exporting(e: Export, held: std.sync.Shared<std.sync.Mutex<Vec<RequestRecord>>>, alone: bool)
+    needs { Recorder, std.Log, std.tasks.Tasks, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls }
+{
+    let failing = false
+    let round: u64 = 0
+    scope {
+        let token = std.tasks.scope_token()
+        while !token.is_cancelled() {
+            for _ in 0..40 { if !token.is_cancelled() { std.sys.Clock.sleep(std.time.millis(50)) } }
+            if token.is_cancelled() { break }
+            if alone { queue_out(held, Recorder.take().requests) }
+            let batch = held.with_mutex(|mut q| -> Vec<RequestRecord> { std.mem.replace(mut q, []) })
+            let problem = send_records(e, batch)
+            if problem is .None && round % 7 == 0 && !e.otlp.is_empty() {
+                problem = post_out("${e.otlp}/v1/metrics", "application/json", e.headers, metrics_body(e, Recorder.totals(), std.time.wall_ns()))
+            }
+            round += 1
+            if problem is .Some(why) && !failing { std.Log.warn("hemo.export can't send; dropping what it can't", [.Str("error", why)]) }
+            failing = problem is .Some(_)
+        }
+    }
+}

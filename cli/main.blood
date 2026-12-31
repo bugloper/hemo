@@ -12,13 +12,16 @@ usage: hemo <command>
                               add a model and a controller to manage it
   generate model NAME FIELDS...
                               add a model and its table
-  generate auth               add sign up, login, logout and password change
+  generate auth               add sign up, login, password reset, email verification, API tokens and roles
   generate migration NAME     add an empty schema change
   db create|drop              create or delete this app's databases
   db migrate|rollback|status  change or show the schema
   server                      build and run the app
   routes                      print the route table
   test [ARGS...]              run the app's tests (arguments go to `blood test`)
+  profile PATH [HEADER]       build the app, request PATH for some seconds, and show which
+                              functions took the time
+  observe                     start Grafana on this machine (needs Docker)
   generate server ENV HOST DOMAIN
                               add infra/ENV.toml, which describes a server
   setup ENV [--as USER]       set up an Ubuntu 24.04 server (USER, who can log in now, is root)
@@ -91,6 +94,8 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs,
                 for i in 1..args.len() { pass.push(args[i].clone()) }
                 blood(pass)
             }
+            "profile" if args.len() == 2 || args.len() == 3 => profile(args[1], args.get_cloned(2))?,
+            "observe" if args.len() == 1 => program(["sh", std.path.join(checkout()?, "scripts/observe.sh")]),
             "generate" | "g" if args.len() == 5 && args[1] == "server" => { report(new_server(args[2], args[3], args[4])?)?; 0 }
             "setup" if args.len() == 2 => setup(args[1], "root", false)?,
             "setup" if args.len() == 3 && args[2] == "--check" => setup(args[1], "hemo", true)?,

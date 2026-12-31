@@ -35,8 +35,8 @@ jobs:
       - run: blood check --all-errors
       - run: blood test
       - run: blood build --release cli -o bin/hemo
-      - name: A generated app works
-        run: scripts/check-generated-app.sh
+      - name: A generated app works, and its data arrives in Grafana
+        run: scripts/check-generated-app.sh export
 
   # These machines are real Ubuntu servers with systemd, so one can deploy to itself.
   deploy:

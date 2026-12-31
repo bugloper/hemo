@@ -1,0 +1,40 @@
+namespace hemo
+
+fn exporting(dsn: str) -> Settings {
+    Settings { env: .Production, otlp_endpoint: "http://127.0.0.1:4318/", otlp_headers: std.Redacted.new("Authorization=Basic%20abc=, x-a = 1"), sentry_dsn: std.Redacted.new(dsn.clone()), service_name: "shop", release: "r\"1" }
+}
+
+/// With characters that would break JSON put together carelessly.
+fn nasty() -> RequestRecord {
+    RequestRecord {
+        id: "00000000000000ab-00000007", method: "GET", route: "/a/{id}", status: 500, started_ns: 1_798_711_200_123_456_789, us: 1_500, db_us: 20, query_count: 1,
+        queries: [QueryRecord { sql: "SELECT \"x\"\n\\ $$1", us: 20, failed: true, after_us: 100 }],
+        logs: [LogRecord { level: "warn", text: "tab\there é", after_us: 50 }, LogRecord { level: "error", text: "bad \"value\" 17\u{1}", after_us: 200 }],
+    }
+}
+
+test "export: every body is valid JSON, whatever a log line holds" {
+    let .Some(e) = export_of(exporting("https://abc123@o1.example.com/42"), 5) else { assert false; return }
+    assert e.otlp == "http://127.0.0.1:4318" && e.headers == [("Authorization", "Basic abc="), ("x-a", "1")]
+    let totals = Totals { routes: [RouteTotals { method: "GET", route: "/", count: 3, errors: 1, us: 1_500_000, max_us: 9, db_us: 6, queries: 9, buckets: [1, 1, 0, 0, 0, 0, 0, 0, 0, 0] }], refused: 2, dropped: 0 }
+    let envelope = sentry_body(e, nasty()).split("\n")
+    for body in [traces_body(e, [nasty()]), logs_body(e, [nasty()]), metrics_body(e, totals, 9), envelope[0].clone(), envelope[1].clone(), envelope[2].clone()] {
+        let _ = std.json.decode<std.json.Value>(body)?
+    }
+    assert envelope.len() == 4 && envelope[1].contains("\"length\":${envelope[2].len()}")
+    assert metrics_body(e, totals, 9).contains("\"bucketCounts\":[\"1\",\"1\",\"0\",\"0\",\"0\",\"0\",\"0\",\"0\",\"0\",\"0\",\"1\"]")
+    let traces = traces_body(e, [nasty()])
+    assert traces.contains("\"traceId\":\"00000000000000ab0000000000000007\"") && traces.contains("\"startTimeUnixNano\":\"1798711200123556789\"")
+    // Earlier steps come first, whether they were queries or log lines.
+    assert (envelope[2].find("tab") ?? 9_999) < (envelope[2].find("SELECT") ?? 0)
+}
+
+test "export: only encrypted addresses, or this machine" {
+    assert export_of(Settings {}, 0) is .None && export_problem(Settings {}) is .None
+    let .Some(s) = parse_dsn("https://abc123@o1.example.com/sub/42") else { assert false; return }
+    assert s.url == "https://o1.example.com/sub/api/42/envelope/" && s.key == "abc123"
+    for bad in ["x", "https://o1.example.com/42", "http://abc@example.com/42", "https://abc@example.com", "https://a b@example.com/42", "https://abc@example.com/"] { assert parse_dsn(bad) is .None }
+    for good in ["https://x.example.com", "http://127.0.0.1:4318", "http://localhost:4318/a"] { assert is_safe_url(good) }
+    for bad in ["http://10.0.0.1:4318", "http://127.0.0.1.example.com", "ftp://x", "https://", ""] { assert !is_safe_url(bad) }
+    assert export_problem(exporting("nonsense")) is .Some(_) && export_problem(Settings { otlp_endpoint: "http://example.com" }) is .Some(_)
+}

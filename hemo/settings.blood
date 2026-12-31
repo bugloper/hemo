@@ -70,13 +70,27 @@ pub struct Settings {
     /// `+` and `:` in the secret as `%2F`, `%2B` and `%3A`.
     @config.Config(key: "HEMO_STORAGE")
     pub storage: std.Redacted<str> = std.Redacted.new("storage"),
+    /// Where to send traces, logs and metrics: an OTLP/HTTP address, such as `http://127.0.0.1:4318`.
+    @config.Config(key: "OTEL_EXPORTER_OTLP_ENDPOINT")
+    pub otlp_endpoint: str = "",
+    /// `name=value,name=value`, for a collector that wants a login.
+    @config.Config(key: "OTEL_EXPORTER_OTLP_HEADERS")
+    pub otlp_headers: std.Redacted<str> = std.Redacted.new(""),
+    /// What this app is called there.
+    @config.Config(key: "OTEL_SERVICE_NAME")
+    pub service_name: str = "hemo",
+    @config.Config(key: "SENTRY_DSN")
+    pub sentry_dsn: std.Redacted<str> = std.Redacted.new(""),
+    /// The version that is running. A deploy sets it.
+    @config.Config(key: "HEMO_RELEASE")
+    pub release: str = "",
     /// Password for `/hemo` and `/metrics`. Without one they are open in development when `HOST`
     /// is this machine only, and closed everywhere else.
     @config.Config(key: "HEMO_OBSERVE_TOKEN")
     pub observe_token: std.Redacted<str> = std.Redacted.new(""),
 }
 
-priv const SETTING_KEYS: [str; 17] = ["DATABASE_URL", "TEST_DATABASE_URL", "HEMO_DB_POOL", "HEMO_DB_TIMEOUT_MS", "HEMO_ENV", "HOST", "PORT", "HEMO_WORKERS", "HEMO_MAX_IN_FLIGHT", "HEMO_MAX_BODY", "HEMO_DRAIN_MS", "HEMO_OBSERVE_TOKEN", "HEMO_JOB_WORKERS", "APP_URL", "SMTP_URL", "MAIL_FROM", "HEMO_STORAGE"]
+priv const SETTING_KEYS: [str; 22] = ["DATABASE_URL", "TEST_DATABASE_URL", "HEMO_DB_POOL", "HEMO_DB_TIMEOUT_MS", "HEMO_ENV", "HOST", "PORT", "HEMO_WORKERS", "HEMO_MAX_IN_FLIGHT", "HEMO_MAX_BODY", "HEMO_DRAIN_MS", "HEMO_OBSERVE_TOKEN", "HEMO_JOB_WORKERS", "APP_URL", "SMTP_URL", "MAIL_FROM", "HEMO_STORAGE", "OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_HEADERS", "OTEL_SERVICE_NAME", "SENTRY_DSN", "HEMO_RELEASE"]
 
 pub fn Settings.load() -> Settings needs { std.sys.Fs, std.sys.Env } fails { config.Error } {
     config.Loader.new().with_dotenv_file(".env", true).with_env_keys(SETTING_KEYS).decode<Settings>()?

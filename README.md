@@ -8,11 +8,18 @@ A batteries-included web framework for [Blood](docs/BLOOD.md). It has Rails' con
 
 You need Blood v0.0.28 and Postgres.
 
-```sh
-blood build cli -o bin/hemo        # from this directory
-export PATH="$PWD/bin:$PATH"
+First build the `hemo` command, once, in your copy of this repository:
 
-cd somewhere/else
+```sh
+git clone https://github.com/bugloper/hemo && cd hemo
+blood build cli -o bin/hemo
+export PATH="$PWD/bin:$PATH"       # add this to your shell's settings, with the full path
+```
+
+Then create an app anywhere else. `hemo new` makes the folder, so it must not exist yet:
+
+```sh
+cd ..
 hemo new blog && cd blog
 blood pkg lock
 cp .env.example .env               # then set the two database URLs
@@ -204,6 +211,23 @@ Open `/hemo` on a running app. There is nothing to install or configure.
 
 `/metrics` has the same totals for Prometheus and Grafana.
 
+### Grafana and Sentry
+
+`hemo observe` starts Grafana on your machine (it needs Docker and downloads about 900 MB), with a dashboard and alert rules for hemo. Add the line it prints to `.env` and restart the app. To find one request, paste its `X-Request-Id` into the dashboard's search box; the log line links to its trace.
+
+For a Grafana of your own, set `OTEL_EXPORTER_OTLP_ENDPOINT` to its OTLP address, and load `deploy/grafana/dashboard.json` and `alerts.yaml`. The alert rules don't notify anyone until you add a contact point in Grafana. For Sentry, set `SENTRY_DSN`.
+
+Data leaves every 2 seconds, metrics every 15. The address must be `https://`, or on the same machine. If the other side is slow or down, data is dropped and requests are not affected.
+
+### Finding slow code
+
+```sh
+hemo profile /posts
+hemo profile /posts "Authorization: Bearer TOKEN"    # a page that needs a login
+```
+
+This builds a release version, requests the path for a few seconds, and lists the functions that used the processor. `.blood/profile/flame.svg` shows the same as a picture. It uses the database in your `.env`. On Linux it needs `perf`. It doesn't show time spent waiting, such as for queries; `/hemo` does.
+
 In development both are open on this machine only. In production they are closed until you set `HEMO_OBSERVE_TOKEN`. Then use it as the password at `/hemo` (any user name), or send `Authorization: Bearer TOKEN` to `/metrics`.
 
 Recorded: route patterns, statuses, times, SQL with placeholders, and log lines, so don't log secrets. Never recorded: paths, query values, bodies, cookies or other headers. Every failed or slow (0.5 s) request is kept for 7 days, with a sample of the rest; totals count every request.
@@ -248,6 +272,11 @@ Read from the environment, then `.env`, then these defaults:
 | `APP_URL` | `http://127.0.0.1:3000` | Where people reach the app, for links in emails. A deploy sets it |
 | `SMTP_URL` | none | `smtps://user:password@host:465`, or `smtp://` with port 587. Write `@`, `:` and `/` in the password as `%40`, `%3A` and `%2F` |
 | `MAIL_FROM` | none | The address emails come from |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | none | Where to send traces, logs and metrics, without `/v1/...` |
+| `OTEL_EXPORTER_OTLP_HEADERS` | none | `name=value,name=value`, for a service that needs a key |
+| `OTEL_SERVICE_NAME` | see `.env.example` | The app's name there. A deploy sets it |
+| `SENTRY_DSN` | none | Where to send failed requests: `https://KEY@HOST/PROJECT` |
+| `HEMO_RELEASE` | none | The running version, shown on issues. A deploy sets it |
 | `HEMO_DRAIN_MS` | `10000` | How long open requests get at shutdown |
 
 ## Deploying

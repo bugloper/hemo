@@ -1,0 +1,69 @@
+# Alert rules for Grafana. They need a Prometheus data source with the uid `prometheus`, and a
+# contact point that says where to send them.
+apiVersion: 1
+groups:
+  - orgId: 1
+    name: hemo
+    folder: hemo
+    interval: 1m
+    rules:
+      - uid: hemo-failing
+        title: Requests are failing
+        condition: over
+        for: 5m
+        noDataState: OK
+        execErrState: Error
+        annotations: { summary: "More than 5% of requests answered 500 or more for 5 minutes" }
+        data:
+          - refId: value
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: prometheus
+            model: { refId: value, instant: true, expr: 'sum by (job) (rate(hemo_request_errors_total{method!="JOB"}[5m])) / sum by (job) (rate(hemo_request_duration_seconds_count{method!="JOB"}[5m]))' }
+          - refId: over
+            datasourceUid: __expr__
+            model: { refId: over, type: threshold, expression: value, conditions: [{ evaluator: { type: gt, params: [0.05] } }] }
+      - uid: hemo-slow
+        title: Requests are slow
+        condition: over
+        for: 10m
+        noDataState: OK
+        execErrState: Error
+        annotations: { summary: "More than 5% of requests took over a second for 10 minutes" }
+        data:
+          - refId: value
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: prometheus
+            model: { refId: value, instant: true, expr: 'histogram_quantile(0.95, sum by (job, le) (rate(hemo_request_duration_seconds_bucket{method!="JOB"}[5m])))' }
+          - refId: over
+            datasourceUid: __expr__
+            model: { refId: over, type: threshold, expression: value, conditions: [{ evaluator: { type: gt, params: [1] } }] }
+      - uid: hemo-turned-away
+        title: Requests are turned away
+        condition: over
+        for: 5m
+        noDataState: OK
+        execErrState: Error
+        annotations: { summary: "The server refuses requests: it is overloaded, or they are too large or malformed" }
+        data:
+          - refId: value
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: prometheus
+            model: { refId: value, instant: true, expr: 'sum by (job) (rate(hemo_requests_refused_total[5m]))' }
+          - refId: over
+            datasourceUid: __expr__
+            model: { refId: over, type: threshold, expression: value, conditions: [{ evaluator: { type: gt, params: [0.1] } }] }
+      - uid: hemo-jobs
+        title: Jobs are failing
+        condition: over
+        for: 0m
+        noDataState: OK
+        execErrState: Error
+        annotations: { summary: "More than 3 job attempts failed in 15 minutes; see /hemo" }
+        data:
+          - refId: value
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: prometheus
+            model: { refId: value, instant: true, expr: 'sum by (job) (increase(hemo_request_errors_total{method="JOB"}[15m]))' }
+          - refId: over
+            datasourceUid: __expr__
+            model: { refId: over, type: threshold, expression: value, conditions: [{ evaluator: { type: gt, params: [3] } }] }

@@ -99,7 +99,9 @@ written=$(sed -n 's/^written //p' ../load.log)
 "$hemo" backup run production
 "$hemo" backup check production | tee ../backup.log
 grep -q "^$written rows in posts" ../backup.log || fail "the backup is incomplete"
-"$hemo" status production
+"$hemo" status production | tee ../status.log
+serving=$(sed -n "s/^serving *//p" ../status.log)
+sudo sh -c 'cat /proc/[0-9]*/environ 2>/dev/null' | tr '\0' '\n' | grep -qx "HEMO_RELEASE=$serving" || fail "the app doesn't know its release"
 
 # Two releases later the upload is still there.
 site https://shop.localhost/uploads/1 | cmp - ../upload || fail "the uploaded file was lost"

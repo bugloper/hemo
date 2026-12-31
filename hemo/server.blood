@@ -63,7 +63,7 @@ priv fn random_u64() -> u64 needs { std.sys.Random } fails { std.os.Errno } {
 
 /// Serves the application until SIGINT or SIGTERM, then lets open requests finish.
 pub fn serve(settings: Settings)
-    needs { App, Database, Mail, Storage, Recorder, std.Log, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random }
+    needs { App, Database, Mail, Storage, Recorder, std.Log, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, std.sys.Dns, std.sys.TlsRoots, tls.Tls }
     fails { BootError, http.RouteConflict, http.WorkerLimitExceeded, std.sys.IoError, std.os.Errno }
 {
     check_routes()?
@@ -94,6 +94,11 @@ pub fn serve(settings: Settings)
     let url: str = settings.app_url.clone()
     if url.ends_with("/") { url = url[0..url.len() - 1].clone() }
     let has_database = !settings.database_url.expose().is_empty()
+    let export = export_of(settings, std.time.wall_ns())
+    let exporting = export is .Some(_)
+    let out = std.sync.Shared.new_mutex<Vec<RequestRecord>>([])
+    defer std.sync.Shared.release_mutex<Vec<RequestRecord>>(move out)
+    let release: str = settings.release.clone()
     provide { http.SseHub.None, Console.Of(settings) } {
         scope {
             let pool = fork { provide { Worker(boot_id, settings.env, url) } { workers.run() } }
@@ -101,8 +106,10 @@ pub fn serve(settings: Settings)
             defer workers.close()
             let probe = fork { if !reached.with(|a| a.load(.Acquire)) { await_database(reached) } }
             defer std.tasks.Task.cancel(move probe)
-            let saver = fork { if has_database { keep_saving(boot) } }
+            let saver = fork { if has_database { keep_saving(boot, release, out, exporting) } }
             defer std.tasks.Task.cancel(move saver)
+            let sender = fork { if export is .Some(e) { keep_exporting(e, out, !has_database) } }
+            defer std.tasks.Task.cancel(move sender)
             let clock = fork { if has_database && !schedules.is_empty() { keep_schedule(schedules) } }
             defer std.tasks.Task.cancel(move clock)
             let crew = fork { if has_database { work_all(settings.job_workers, boot, boot_id, settings.env, url) } }
@@ -113,8 +120,19 @@ pub fn serve(settings: Settings)
             }
         }
     }
-    if has_database { try { with_timeout(std.time.seconds(2)) { save_last(boot) } } catch { std.tasks.Timeout { .. } => () } }
+    let last = Recorder.take()
+    if export is .Some(e) {
+        queue_out(out, last.requests)
+        let rest = out.with_mutex(|mut q| -> Vec<RequestRecord> { std.mem.replace(mut q, []) })
+        let _ = send_records(e, rest)
+    }
+    if has_database { save_in_time(last, boot, release) }
     std.Log.info("stopped")
+}
+
+/// The database may be gone, and stopping must not wait for it.
+priv fn save_in_time(last: Recorded, boot: str, release: str) needs { Database, std.sys.Clock, std.tasks.Tasks } {
+    try { with_timeout(std.time.seconds(2)) { save_last(last, boot, release) } } catch { std.tasks.Timeout { .. } => () }
 }
 
 /// The body of an application's `main`. With no arguments it serves; `routes` prints the route
@@ -134,6 +152,7 @@ pub fn main(settings: Settings, contract: http.ApiContract, migrations: [Migrati
         if !migrations.is_empty() { return boot_failed("DATABASE_URL is not set") }
     } else if !is_database_url(url) { return boot_failed("DATABASE_URL is not a valid postgres:// URL") }
     if place_in(settings) is .Nowhere { return boot_failed("HEMO_STORAGE is neither a folder nor a valid s3:// URL") }
+    if export_problem(settings) is .Some(why) { return boot_failed(why) }
     try { provide { Mail.Of(settings), Storage.Of(settings) } { serve(settings)? }; 0 } catch {
         BootError.NotOnWorker { pattern } => boot_failed("route `$pattern` must set `body_plan: .Worker`"),
         BootError.RouteIds => boot_failed("application route ids must be 0..n"),

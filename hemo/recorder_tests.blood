@@ -1,7 +1,7 @@
 namespace hemo
 
 test "recorder: a request keeps its queries and log lines, and nothing outside one is kept" {
-    provide { Recorder.Live } {
+    provide { std.sys.Host, Recorder.Live } {
         Recorder.query("SELECT 0", 5, false)
         Recorder.begin()
         Recorder.query("SELECT 1", 30, false)
@@ -18,7 +18,7 @@ test "recorder: a request keeps its queries and log lines, and nothing outside o
 }
 
 test "recorder: failures are kept when ordinary requests are not, and the queue has a limit" {
-    provide { Recorder.Live } {
+    provide { std.sys.Host, Recorder.Live } {
         for _ in 0..200 { Recorder.finish("x", "GET", "/", 200, 10) }
         for _ in 0..1_000 { Recorder.finish("x", "GET", "/", 500, 10) }
         let text = Recorder.metrics()
@@ -31,7 +31,7 @@ test "recorder: failures are kept when ordinary requests are not, and the queue 
 }
 
 test "recorder: metrics count every request, by route and never by path" {
-    provide { Recorder.Live } {
+    provide { std.sys.Host, Recorder.Live } {
         Recorder.finish("a", "GET", "/posts/{id}", 200, 900)
         Recorder.finish("b", "GET", "/posts/{id}", 200, 30_000)
         Recorder.finish("c", "GET", "/posts/{id}", 503, 9_000_000)

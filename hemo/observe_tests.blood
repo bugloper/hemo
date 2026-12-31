@@ -2,7 +2,7 @@ namespace hemo
 
 fn failed(id: str, route: str, message: str) -> RequestRecord {
     RequestRecord {
-        id: id.clone(), method: "GET", route: route.clone(), status: 500, us: 900, db_us: 100, query_count: 1,
+        id: id.clone(), started_ns: 1_798_711_200_000_000_000, method: "GET", route: route.clone(), status: 500, us: 900, db_us: 100, query_count: 1,
         queries: [QueryRecord { sql: "SELECT * FROM posts WHERE id = $$1", us: 100, failed: true }],
         logs: [LogRecord { level: "info", text: "before" }, LogRecord { level: "error", text: message.clone() }],
     }
@@ -25,16 +25,16 @@ test "issues: one bug is one issue, whichever route or row it came from, and it 
         provide { TestDatabase(url, []), Db } {
             install_tables()?
             install_tables()?
-            save(only(failed("a", "/posts/{id}", "bad value \"17\" at 5")), "boot")?
-            save(only(failed("b", "/drafts/{id}", "bad value \"x y\" at 123")), "boot")?
+            save(only(failed("a", "/posts/{id}", "bad value \"17\" at 5")), "boot", "r1")?
+            save(only(failed("b", "/drafts/{id}", "bad value \"x y\" at 123")), "boot", "r1")?
             assert issues()? == [Counted { count: 2, reopened: 0, open: true }]
-            save(only(failed("c", "/posts/{id}", "something else")), "boot")?
+            save(only(failed("c", "/posts/{id}", "something else")), "boot", "r1")?
             assert issues()?.len() == 2
 
             let id = fingerprint(failed("a", "/posts/{id}", "bad value \"17\" at 5"))
             assert resolve(id)?.status == 303
             assert issues()?[0] == Counted { count: 2, reopened: 0, open: false }
-            save(only(failed("d", "/posts/{id}", "bad value \"9\" at 1")), "boot")?
+            save(only(failed("d", "/posts/{id}", "bad value \"9\" at 1")), "boot", "r1")?
             assert issues()?[0] == Counted { count: 3, reopened: 1, open: true }
         }
     }
@@ -46,13 +46,13 @@ test "observe: saving twice adds up, and a process that vanished becomes an issu
         provide { TestDatabase(url, []), Db } {
             install_tables()?
             let totals = RouteTotals { method: "GET", route: "/", count: 3, errors: 1, us: 30, max_us: 20, db_us: 6, queries: 9, buckets: [0; 10] }
-            for _ in 0..2 { save(Recorded { requests: [], routes: [totals.clone()] }, "me")? }
+            for _ in 0..2 { save(Recorded { requests: [], routes: [totals.clone()] }, "me", "r1")? }
             assert sql"SELECT sum(count)::bigint FROM hemo_route_minutes".scalar<i64>()? == 6
-            save_crashes()?
+            let _ = save_crashes("r2")?
             assert issues()?.is_empty()
             let _ = sql"UPDATE hemo_processes SET seen_at = now() - interval '31 seconds'".exec()?
-            save_crashes()?
-            save_crashes()?
+            let _ = save_crashes("r2")?
+            let _ = save_crashes("r2")?
             assert issues()?.len() == 1
         }
     }
@@ -65,13 +65,13 @@ test "dashboard: shows a repeated query, a failure and its request, and escapes 
             install_tables()?
             let r = failed("req-1", "/posts/{id}", "<script>alert(1)</script>")
             r.queries = [QueryRecord { sql: "SELECT name FROM authors WHERE id = $$1", us: 40, failed: false } for _ in 0..6]
-            save(Recorded { requests: [r.clone()], routes: [RouteTotals { method: "GET", route: "/posts/{id}", count: 1, errors: 1, us: 900, max_us: 900, db_us: 240, queries: 6, buckets: [0; 10] }] }, "boot")?
+            save(Recorded { requests: [r.clone()], routes: [RouteTotals { method: "GET", route: "/posts/{id}", count: 1, errors: 1, us: 900, max_us: 900, db_us: 240, queries: 6, buckets: [0; 10] }] }, "boot", "r1")?
 
             let overview = text_of(overview_page()?)
             assert overview.contains("/hemo/requests/req-1") && overview.contains("&lt;script&gt;") && !overview.contains("<script>")
             let request = text_of(request_page("req-1")?)
             assert request.contains("ran 6 times") && !request.contains("<script>")
-            assert text_of(issue_page(fingerprint(r))?).contains("Mark as resolved")
+            assert text_of(issue_page(fingerprint(r))?).contains("Mark as resolved") && text_of(issue_page(fingerprint(r))?).contains("release <code>r1</code>")
             assert text_of(route_page("GET", "/posts/{id}")?).contains("req-1")
             assert (try request_page("nope")) is .Err(.NotFound)
         }

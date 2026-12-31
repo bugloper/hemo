@@ -128,7 +128,7 @@ priv fn failing(n: i64) -> str { if n > 0 { "n bad" } else { "n" } }
 priv struct RouteRow { priv method: str, priv route: str, priv count: i64, priv errors: i64, priv mean_us: i64, priv max_us: i64, priv db_us: i64, priv queries: i64 }
 
 @derive(sql.Row)
-priv struct IssueRow { priv fingerprint: str, priv title: str, priv route: str, priv count: i64, priv first_seen: str, priv last_seen: str, priv last_request: str, priv resolved: bool, priv reopened: i64 }
+priv struct IssueRow { priv fingerprint: str, priv title: str, priv route: str, priv count: i64, priv first_seen: str, priv last_seen: str, priv last_request: str, priv resolved: bool, priv reopened: i64, priv first_release: str, priv last_release: str }
 
 @derive(sql.Row)
 priv struct RequestRow { priv id: str, priv at: str, priv method: str, priv route: str, priv status: i64, priv us: i64, priv db_us: i64, priv query_count: i64, priv queries: str, priv logs: str }
@@ -150,7 +150,7 @@ priv fn request_table(rows: [RequestRow]) -> html.Html {
 priv fn overview_page() -> http.Response needs { sql.Db } fails { sql.Error } {
     let issues = sql"""
         SELECT fingerprint, title, route, count, to_char(first_seen AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') AS first_seen, to_char(last_seen AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') AS last_seen,
-            last_request, resolved_at IS NOT NULL AS resolved, reopened
+            last_request, resolved_at IS NOT NULL AS resolved, reopened, first_release, last_release
         FROM hemo_issues WHERE resolved_at IS NULL ORDER BY hemo_issues.last_seen DESC LIMIT 20
         """.query_as<IssueRow>()?
     let routes = sql"""
@@ -256,7 +256,7 @@ priv fn request_page(id: str) -> http.Response needs { sql.Db } fails { sql.Erro
 priv fn issue_page(id: str) -> http.Response needs { sql.Db } fails { sql.Error } {
     let i = sql"""
         SELECT fingerprint, title, route, count, to_char(first_seen AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') AS first_seen, to_char(last_seen AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') AS last_seen,
-            last_request, resolved_at IS NOT NULL AS resolved, reopened
+            last_request, resolved_at IS NOT NULL AS resolved, reopened, first_release, last_release
         FROM hemo_issues WHERE fingerprint = $id
         """.query_one<IssueRow>()?
     let action = if i.resolved { html"<p>Resolved. It reopens if it happens again.</p>" } else {
@@ -267,9 +267,10 @@ priv fn issue_page(id: str) -> http.Response needs { sql.Db } fails { sql.Error 
     let request = if i.last_request.is_empty() { html"" } else { html"""
         <p><a href="/hemo/requests/${i.last_request}">Latest request</a></p>
         """ }
+    let releases = if i.first_release.is_empty() { html"" } else { html"<p>It began in release <code>${i.first_release}</code> and was last seen in <code>${i.last_release}</code>.</p>" }
     layout(i.title, html"""
         <p>Happened <strong>${i.count}</strong> times, first at ${i.first_seen} and last at ${i.last_seen} UTC. Reopened ${i.reopened} times.</p>
-        <p>Last seen in <code>${i.route}</code></p>$request$action
+        <p>Last seen in <code>${i.route}</code></p>$releases$request$action
         """)
 }
 

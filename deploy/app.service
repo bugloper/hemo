@@ -7,8 +7,10 @@ StartLimitIntervalSec=0
 User={{ app }}
 ExecStart=/srv/{{ app }}/slots/%i/app
 WorkingDirectory=/srv/{{ app }}/slots/%i
-Environment=HEMO_ENV=production HOST=%i PORT=3000 APP_URL=https://{{ domain }} HEMO_STORAGE=/var/lib/hemo/{{ app }}
+Environment=HEMO_ENV=production HOST=%i PORT=3000 APP_URL=https://{{ domain }} HEMO_STORAGE=/var/lib/hemo/{{ app }} OTEL_SERVICE_NAME={{ app }}
 EnvironmentFile=/etc/hemo/{{ app }}.env
+# HEMO_RELEASE, written by each deploy.
+EnvironmentFile=-/srv/{{ app }}/slots/%i.env
 # The only folder it can write to: uploaded files.
 StateDirectory=hemo/{{ app }}
 StateDirectoryMode=0700

@@ -1,0 +1,3 @@
+apiVersion: 1
+providers:
+  - { name: hemo, type: file, options: { path: /hemo-grafana } }

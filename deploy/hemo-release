@@ -35,6 +35,7 @@ own_server() {
     database_host=127.0.0.1
 
     start_slot() {
+        echo "HEMO_RELEASE=$(release_on "$1")" > "$home/slots/$1.env"
         systemctl reset-failed "$app@$1" 2>/dev/null || true
         systemctl start "$app@$1"
     }
@@ -72,9 +73,10 @@ shared_server() {
         # Docker takes values as they are, while systemd's file quotes them.
         sed -E 's/^([A-Z0-9_]+)="(.*)"$/\1=\2/; s/\\(["\\])/\1/g' "$env" > "$plain"
         grep -q '^HEMO_STORAGE=' "$plain" || echo HEMO_STORAGE=/storage >> "$plain"
+        grep -q '^OTEL_SERVICE_NAME=' "$plain" || echo "OTEL_SERVICE_NAME=$app" >> "$plain"
         install -d -o 65534 -g 65534 -m 700 "$files"
         # shellcheck disable=SC2086 # `run --rm` is two words
-        docker $verb --env-file "$plain" -e HEMO_ENV=production -e HOST=0.0.0.0 -e PORT=3000 -e "APP_URL=https://$DOMAIN" \
+        docker $verb --env-file "$plain" -e HEMO_ENV=production -e HOST=0.0.0.0 -e PORT=3000 -e "APP_URL=https://$DOMAIN" -e "HEMO_RELEASE=$id" \
             -v "$home/releases/$id/app:/app:ro" -v /etc/ssl/certs:/etc/ssl/certs:ro -v "$files:/storage" --user 65534:65534 --read-only --tmpfs /tmp --cap-drop ALL \
             --security-opt no-new-privileges --memory 512m --memory-swap 512m --cpus 1 --pids-limit 512 "$@" || code=$?
         rm -f "$plain"
