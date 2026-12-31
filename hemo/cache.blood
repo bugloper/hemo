@@ -1,0 +1,47 @@
+/// Remembering answers that are slow to work out.
+namespace hemo
+
+/// Text by key, for a limited time, in this process's memory. Each process has its own, and a
+/// restart empties it. Threads share it.
+pub shareable service Cache {
+    fn read(key: str) -> Option<str>
+    /// Keeps `value` for `seconds`, or less if space runs out.
+    fn write(key: str, value: str, seconds: u64)
+    fn forget(key: str)
+}
+
+/// The value under `key`, or `make`'s, which is then kept for `seconds`. Put everything the value
+/// depends on in the key, such as the user's id if users see different things.
+pub fn cached<T: std.Json, E>(key: str, seconds: u64, make: () -> T fails E) -> T needs { Cache } fails E {
+    if Cache.read(key) is .Some(text) {
+        // A value from before the type changed is worked out again.
+        if (try std.json.decode<T>(text)) is .Ok(value) { return value }
+    }
+    let value = make()?
+    Cache.write(key, std.json.encode(value), seconds)
+    value
+}
+
+/// Keys and values together. The least recently used go first.
+priv const CACHE_BYTES: u64 = 33_554_432
+
+/// Always holds one cache. Making one can only fail when it has no limit at all.
+priv fn new_cache() -> std.sync.Shared<std.sync.Mutex<Vec<cache.Cache<str, str>>>> {
+    std.sync.Shared.new_mutex<Vec<cache.Cache<str, str>>>(match try cache.Cache.new<str, str>(cache.Config { max_weight: CACHE_BYTES }) { .Ok(c) => [move c], .Err(_) => [] })
+}
+priv fn close_cache(move held: std.sync.Shared<std.sync.Mutex<Vec<cache.Cache<str, str>>>>) { std.sync.Shared.release_mutex<Vec<cache.Cache<str, str>>>(move held) }
+
+pub layer Cache.Memory: Cache needs { std.sys.Clock } {
+    let held: std.sync.Shared<std.sync.Mutex<Vec<cache.Cache<str, str>>>> = new_cache()
+    defer close_cache(move held)
+
+    fn read(key: str) -> Option<str> {
+        let now = std.sys.Clock.now()
+        held.with_mutex(|mut c| -> Option<str> { c[0].get_at(key, now) })
+    }
+    fn write(key: str, value: str, seconds: u64) {
+        let now = std.sys.Clock.now()
+        held.with_mutex(|mut c| { let _ = c[0].put_weighted_with_ttl(key.clone(), value.clone(), key.len() + value.len() + 64, seconds * 1_000_000_000, now) })
+    }
+    fn forget(key: str) { held.with_mutex(|mut c| { let _ = c[0].remove(key) }) }
+}

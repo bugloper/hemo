@@ -28,7 +28,7 @@ priv const MAIN: str = r#"namespace NAME
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         let settings = hemo.Settings.load() catch { e => return hemo.boot_failed("$e") }
-        provide { hemo.Platform, hemo.Logs(settings), hemo.Database.Live(settings), Application } {
+        provide { hemo.Platform, hemo.Logs(settings), hemo.Database.Live(settings), hemo.Storage.Of(settings), Application } {
             hemo.main(settings, Routes.Http.contract(), migrations())
         }
     }
@@ -54,7 +54,7 @@ pub layer Routes.Live: Routes needs {
     // hemo:handle
 }
 
-pub layer Application: hemo.App needs { hemo.Database, hemo.Secrets } {
+pub layer Application: hemo.App needs { hemo.Database, hemo.Secrets, hemo.Cache, hemo.Storage } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         let _ = http.ApiTable.register<Routes.Http.Routes>(mut b, 0)?
     }
@@ -169,6 +169,8 @@ HEMO_DB_TIMEOUT_MS=5000
 
 # Threads that run jobs. 0 runs none in this process.
 HEMO_JOB_WORKERS=2
+# Where uploaded files go: a folder, or s3://KEY:SECRET@host/bucket?region=REGION
+HEMO_STORAGE=storage
 # Where people reach the app, for links in emails.
 APP_URL=http://127.0.0.1:3000
 # Without SMTP_URL, development writes emails to the log, and production can't send any.
@@ -176,7 +178,7 @@ APP_URL=http://127.0.0.1:3000
 # MAIL_FROM=app@example.com
 "#
 
-priv const GITIGNORE: str = ".blood/\n.env\n/bin/\n/infra/.state/\n"
+priv const GITIGNORE: str = ".blood/\n.env\n/bin/\n/storage/\n/infra/.state/\n"
 
 priv const README: str = r#"# NAME
 

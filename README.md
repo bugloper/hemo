@@ -2,7 +2,7 @@
 
 A batteries-included web framework for [Blood](docs/BLOOD.md). It has Rails' conventions and generators, with the compiler checking the wiring.
 
-> **Experimental. Do not use it in production.** Blood itself says it is not ready for production, and hemo is unfinished: there is no caching or file upload yet. See the [status table](ROADMAP.md#capability-status).
+> **Experimental. Do not use it in production.** Blood itself says it is not ready for production, and hemo is unfinished: it has had little real use, and nobody has audited it. See the [status table](ROADMAP.md#capability-status).
 
 ## Start
 
@@ -161,6 +161,39 @@ This sends through a job. Set `SMTP_URL` and `MAIL_FROM`; without them developme
 - **Plain text only,** one recipient per message, and no attachments.
 - **The message is in the database until it is sent,** including any reset link in it.
 
+## Files
+
+Browsers send files as `multipart/form-data`:
+
+```blood
+@http.post(path: "/{id}/avatar", body_plan: .Worker)
+@http.request(req)
+fn set_avatar(id: i64, req: http.Request) -> http.Response fails { hemo.Error }
+
+let form = hemo.read_upload_form(req)?
+let .Some(upload) = form.file("avatar") else { fail .Invalid }
+if hemo.file_type(upload.bytes) != "image/png" { fail .Invalid }
+let file = hemo.save_file(upload)?             // keep file.id: BIGINT REFERENCES hemo_files (id)
+
+hemo.send_file(file.id)?                       // check that the user may see it first
+hemo.delete_file(file.id)?                     // the bytes go through a job, after a commit
+```
+
+The controller's layer `needs { hemo.Storage }`.
+
+- **Files go to the folder `storage`,** or to S3 or anything compatible with it: `HEMO_STORAGE=s3://KEY:SECRET@host/bucket?region=REGION`. The connection needs TLS 1.3.
+- **Raise `HEMO_MAX_BODY`** for more than 1 MB. It counts for every route, and each upload is held in memory while it's handled.
+- **What a browser says a file is counts for nothing.** hemo looks at the content. Images and PDFs open in the browser and everything else is downloaded, so an uploaded page can't run as part of your site.
+
+## Cache
+
+```blood
+let stats = hemo.cached<Stats, hemo.Error>("stats ${user.id}", 60, || -> Stats { slow_stats(user.id)? })?
+hemo.Cache.forget("stats ${user.id}")
+```
+
+The layer `needs { hemo.Cache }`. The cache is 32 MB in the process's memory. Each process has its own, so `forget` reaches only one; when you run several, keep the times short.
+
 ## Watching your app
 
 Open `/hemo` on a running app. There is nothing to install or configure.
@@ -210,6 +243,7 @@ Read from the environment, then `.env`, then these defaults:
 | `HEMO_MAX_IN_FLIGHT` | `256` | Requests running or queued before hemo answers 503 |
 | `HEMO_MAX_BODY` | `1048576` | Largest request body, in bytes |
 | `HEMO_OBSERVE_TOKEN` | none | Password for `/hemo` and `/metrics` |
+| `HEMO_STORAGE` | `storage` | A folder for uploaded files, or `s3://KEY:SECRET@host/bucket?region=REGION` |
 | `HEMO_JOB_WORKERS` | `2` | Threads running jobs. `0` runs none in this process |
 | `APP_URL` | `http://127.0.0.1:3000` | Where people reach the app, for links in emails. A deploy sets it |
 | `SMTP_URL` | none | `smtps://user:password@host:465`, or `smtp://` with port 587. Write `@`, `:` and `/` in the password as `%40`, `%3A` and `%2F` |
@@ -237,7 +271,7 @@ hemo deploy production
 | `hemo secrets set production NAME` | Asks for a value and stores it only on the server. `hemo restart production` applies it |
 | `hemo backup run production`, `hemo backup check production` | Backs up now; restores the last backup into a temporary database to prove that it works |
 
-**Backups stay on the server, and are lost with it, until you set `backup.destination`** and its `RESTIC_PASSWORD`. Keep that password somewhere else as well: without it the backups can't be read.
+**Backups stay on the server, and are lost with it, until you set `backup.destination`** and its `RESTIC_PASSWORD`. Keep that password somewhere else as well: without it the backups can't be read. Uploaded files are only in these off-server backups, not in the nightly one on the server.
 
 The first run downloads Ansible and Zig into `~/.hemo/tools`, about 520 MB. x64 servers need a processor with AVX2 (most since 2013).
 
@@ -260,7 +294,7 @@ The app and its Postgres then run in containers, each limited to 512 MB and one 
 - **Setup reloads Caddy once,** which can interrupt a request to any site on the server. Deploys don't reload it.
 - **Logins, packages and your firewall rules stay as they are.** Docker adds a few rules of its own for the app's private network.
 - **Other containers on the same network can reach the app directly,** as they can each other. Only the app can reach its database.
-- **Backups stay on the server.** `backup.destination` doesn't work here yet.
+- **Backups stay on the server,** and leave out uploaded files. `backup.destination` doesn't work here yet, so keep files in S3.
 - **The Ubuntu and Postgres images are pinned,** so they get security updates only when hemo changes the pinned version.
 
 To remove an app called `shop`, and its data for good:
@@ -271,7 +305,7 @@ docker exec caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile
 systemctl disable --now hemo-shop-backup.timer && rm /etc/systemd/system/hemo-shop-backup.*
 docker rm -f hemo-shop-1 hemo-shop-2 hemo-shop-db
 docker network rm hemo-shop && docker volume rm hemo-shop-db
-rm -r /srv/shop /etc/hemo/shop.* /var/backups/hemo/shop-*
+rm -r /srv/shop /var/lib/hemo/shop /etc/hemo/shop.* /var/backups/hemo/shop-*
 ```
 
 ## Running a build

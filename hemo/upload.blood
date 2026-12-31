@@ -1,0 +1,132 @@
+/// Reading `multipart/form-data`, which is how browsers send files.
+namespace hemo
+
+/// A file as it was sent. Trust neither its name nor what the browser said its type is.
+pub struct Upload { pub name: str, pub bytes: Vec<u8> }
+
+/// A form with files.
+pub struct UploadForm { priv fields: Vec<(str, str)>, priv files: Vec<(str, Upload)> }
+
+/// The text in field `name`.
+pub fn UploadForm.field(f: UploadForm, name: str) -> Option<str> {
+    for x in f.fields { if x.0 == name { return .Some(x.1.clone()) } }
+    .None
+}
+
+/// The first file in field `name`. `.None` if nothing was chosen.
+pub fn UploadForm.file(f: UploadForm, name: str) -> Option<Upload> {
+    for x in f.files { if x.0 == name { return .Some(Upload { name: x.1.name.clone(), bytes: x.1.bytes.clone() }) } }
+    .None
+}
+
+priv const MAX_PARTS: u64 = 100
+
+/// Reads the form in a request, or answers 400. `HEMO_MAX_BODY` limits its size; a bigger one
+/// gets 413 before it reaches the app.
+pub fn read_upload_form(req: http.Request) -> UploadForm fails { Error } {
+    let .Some(kind) = req.header("Content-Type") else { fail .BadRequest }
+    let .Some(boundary) = boundary_of(kind) else { fail .BadRequest }
+    parse_multipart(req.body_bytes(), boundary)?
+}
+
+/// RFC 2046: 1 to 70 characters.
+priv fn boundary_of(content_type: str) -> Option<str> {
+    if !std.text.lower(content_type).starts_with("multipart/form-data") { return .None }
+    let .Some(b) = parameter(content_type, "boundary") else { return .None }
+    if b.is_empty() || b.len() > 70 { .None } else { .Some(b) }
+}
+
+/// `name` in `a; name=x; other="y"`. Browsers write a quote inside a value as `%22`, and some
+/// programs as `\"`.
+priv fn parameter(header: str, name: str) -> Option<str> {
+    let i: u64 = 0
+    while i < header.len() && header.byte(i) != ';' { i += 1 }
+    while i < header.len() {
+        i += 1
+        while i < header.len() && header.byte(i) == ' ' { i += 1 }
+        let start = i
+        while i < header.len() && header.byte(i) != '=' && header.byte(i) != ';' { i += 1 }
+        let key = std.text.lower(header[start..i].trim())
+        let value: str = ""
+        if i < header.len() && header.byte(i) == '=' {
+            i += 1
+            if i < header.len() && header.byte(i) == '"' {
+                i += 1
+                let from = i
+                while i < header.len() && header.byte(i) != '"' {
+                    if header.byte(i) == '\\' && i + 1 < header.len() && header.byte(i + 1) == '"' {
+                        value.push(header[from..i])
+                        i += 1
+                        from = i
+                    }
+                    i += 1
+                }
+                value.push(header[from..i])
+                while i < header.len() && header.byte(i) != ';' { i += 1 }
+            } else {
+                let from = i
+                while i < header.len() && header.byte(i) != ';' { i += 1 }
+                value = header[from..i].trim()
+            }
+        }
+        if key == name { return .Some(value) }
+    }
+    .None
+}
+
+priv fn find_from(body: [u8], from: u64, needle: [u8]) -> u64 fails { Error } {
+    let at = std.bytes.find(body, from, body.len(), needle)
+    if at + needle.len() > body.len() { fail .BadRequest }
+    at
+}
+
+priv fn parse_multipart(body: [u8], boundary: str) -> UploadForm fails { Error } {
+    let form = UploadForm { fields: [], files: [] }
+    let opening = std.bytes.of_str("--$boundary")
+    let between: str = "\r\n--$boundary"
+    if !std.bytes.starts_with(body, opening) { fail .BadRequest }
+    let at = opening.len()
+    for _ in 0..MAX_PARTS {
+        let left = body[at..body.len()]
+        if std.bytes.starts_with(left, b"--") { return form }
+        if !std.bytes.starts_with(left, b"\r\n") { fail .BadRequest }
+        // The line break belongs to the headers' end too when a part has none.
+        let headers_end = find_from(body, at, b"\r\n\r\n")?
+        if headers_end - at > 8_192 { fail .BadRequest }
+        let headers = std.bytes.to_str(body[at..headers_end]) catch { _ => fail .BadRequest }
+        let start = headers_end + 4
+        let end = find_from(body, start, std.bytes.of_str(between))?
+        at = end + between.len()
+        let disposition: str = ""
+        for line in headers.split("\r\n") {
+            if std.text.lower(line).starts_with("content-disposition:") { disposition = line["content-disposition:".len()..line.len()].trim() }
+        }
+        let .Some(name) = parameter(disposition, "name") else { fail .BadRequest }
+        if parameter(disposition, "filename") is .Some(file) {
+            // An empty file field arrives as a file without a name.
+            if file.is_empty() && start == end { continue }
+            form.files.push((name, Upload { name: file_name(file), bytes: body[start..end].to_vec() }))
+        } else {
+            let text = std.bytes.to_str(body[start..end]) catch { _ => fail .BadRequest }
+            form.fields.push((name, text.clone()))
+        }
+    }
+    fail .BadRequest
+}
+
+/// The last part of a path, without control characters, and at most 200 bytes.
+priv fn file_name(raw: str) -> str {
+    let out: str = ""
+    let from: u64 = 0
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        let cut = b == '/' || b == '\\'
+        if cut || b < 32 || b == 127 {
+            if cut { out = "" } else { out.push(raw[from..i]) }
+            from = i + 1
+        }
+    }
+    out.push(raw[from..raw.len()])
+    out = out[0..std.text.floor_char_boundary(out, std.num.min(out.len(), 200))].trim()
+    if out.is_empty() || out == "." || out == ".." { "file" } else { out }
+}

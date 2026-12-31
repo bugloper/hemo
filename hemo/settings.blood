@@ -66,13 +66,17 @@ pub struct Settings {
     /// The address emails come from.
     @config.Config(key: "MAIL_FROM")
     pub mail_from: str = "",
+    /// Where uploaded files go: a folder, or `s3://KEY:SECRET@host/bucket?region=REGION`. Write `/`,
+    /// `+` and `:` in the secret as `%2F`, `%2B` and `%3A`.
+    @config.Config(key: "HEMO_STORAGE")
+    pub storage: std.Redacted<str> = std.Redacted.new("storage"),
     /// Password for `/hemo` and `/metrics`. Without one they are open in development when `HOST`
     /// is this machine only, and closed everywhere else.
     @config.Config(key: "HEMO_OBSERVE_TOKEN")
     pub observe_token: std.Redacted<str> = std.Redacted.new(""),
 }
 
-priv const SETTING_KEYS: [str; 16] = ["DATABASE_URL", "TEST_DATABASE_URL", "HEMO_DB_POOL", "HEMO_DB_TIMEOUT_MS", "HEMO_ENV", "HOST", "PORT", "HEMO_WORKERS", "HEMO_MAX_IN_FLIGHT", "HEMO_MAX_BODY", "HEMO_DRAIN_MS", "HEMO_OBSERVE_TOKEN", "HEMO_JOB_WORKERS", "APP_URL", "SMTP_URL", "MAIL_FROM"]
+priv const SETTING_KEYS: [str; 17] = ["DATABASE_URL", "TEST_DATABASE_URL", "HEMO_DB_POOL", "HEMO_DB_TIMEOUT_MS", "HEMO_ENV", "HOST", "PORT", "HEMO_WORKERS", "HEMO_MAX_IN_FLIGHT", "HEMO_MAX_BODY", "HEMO_DRAIN_MS", "HEMO_OBSERVE_TOKEN", "HEMO_JOB_WORKERS", "APP_URL", "SMTP_URL", "MAIL_FROM", "HEMO_STORAGE"]
 
 pub fn Settings.load() -> Settings needs { std.sys.Fs, std.sys.Env } fails { config.Error } {
     config.Loader.new().with_dotenv_file(".env", true).with_env_keys(SETTING_KEYS).decode<Settings>()?

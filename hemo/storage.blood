@@ -1,0 +1,255 @@
+/// Files, kept in a folder or in S3-compatible storage. Postgres holds one row for each.
+namespace hemo
+
+/// Bytes by key. Most apps use `save_file` and the functions beside it instead.
+pub shareable service Storage {
+    fn put(key: str, bytes: Vec<u8>) fails { Error }
+    fn read(key: str) -> Vec<u8> fails { Error }
+    /// Fine if there is nothing to delete.
+    fn delete(key: str) fails { Error }
+}
+
+/// A saved file. Refer to it from your own tables with `file_id BIGINT REFERENCES hemo_files (id)`.
+@derive(std.Json, sql.Row, Eq, Show)
+pub struct File {
+    pub id: i64,
+    pub name: str,
+    /// Worked out from the content. Anything hemo doesn't recognise is `application/octet-stream`.
+    pub content_type: str,
+    pub size: i64,
+    pub created_at: Time,
+}
+
+priv const FILE_TABLES: str = """
+    CREATE TABLE IF NOT EXISTS hemo_files (
+        id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        key TEXT NOT NULL UNIQUE,
+        name TEXT NOT NULL,
+        content_type TEXT NOT NULL,
+        size BIGINT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    """
+
+/// Deletes the bytes behind a file whose row is gone.
+priv const DELETE_FILE_JOB: str = "hemo.delete_file"
+
+/// Saves an upload. Check its size and `file_type` first if the app cares.
+pub fn save_file(upload: Upload) -> File needs { sql.Db, Storage, Secrets } fails { Error } {
+    let key = Secrets.token()?
+    let name = upload.name.clone()
+    let kind = file_type(upload.bytes)
+    let size = upload.bytes.len().to_i64()
+    Storage.put(key, upload.bytes)?
+    sql"INSERT INTO hemo_files (key, name, content_type, size) VALUES ($key, $name, $kind, $size) RETURNING id, name, content_type, size, created_at".query_one<File>() catch { e => fail Error.from_sql(e) }
+}
+
+/// Files by id, in the order they were saved. Unknown ids are left out.
+pub fn files(ids: [i64]) -> Vec<File> needs { sql.Db } fails { Error } {
+    let list = std.json.encode(ids.to_vec())
+    sql"SELECT id, name, content_type, size, created_at FROM hemo_files WHERE id IN (SELECT jsonb_array_elements_text(CAST($list::text AS jsonb))::bigint) ORDER BY id".query_as<File>() catch { e => fail Error.from_sql(e) }
+}
+
+@derive(sql.Row)
+priv struct FileToSend { priv key: str, priv name: str, priv content_type: str }
+
+/// Answers with the file. **Check that the user may see it first;** ids are easy to guess.
+///
+/// Images and PDFs open in the browser. Everything else is downloaded, because a page someone
+/// uploaded must not run as part of this site.
+pub fn send_file(id: i64) -> http.Response needs { sql.Db, Storage } fails { Error } {
+    let f = sql"SELECT key, name, content_type FROM hemo_files WHERE id = $id".query_one<FileToSend>() catch { e => fail Error.from_sql(e) }
+    let bytes = Storage.read(f.key)?
+    let how = if f.content_type == "application/octet-stream" { "attachment" } else { "inline" }
+    let name: str = ""
+    std.enc.push_percent(mut name, f.name, .Component)
+    http.Response.bytes(200, move bytes).with_content_type(f.content_type)
+        .with_header("Content-Disposition", "$how; filename*=UTF-8''$name")
+        .with_header("Content-Security-Policy", "default-src 'none'; sandbox")
+        .with_header("Cache-Control", "private, no-cache")
+}
+
+/// Deletes a file, or fails with `NotFound`. In a transaction it stays if the transaction fails.
+pub fn delete_file(id: i64) needs { sql.Db } fails { Error } {
+    let key = sql"DELETE FROM hemo_files WHERE id = $id RETURNING key".scalar_opt<str>() catch { e => fail Error.from_sql(e) }
+    let .Some(k) = key else { fail .NotFound }
+    enqueue(DELETE_FILE_JOB, k)?
+}
+
+/// `image/png`, `image/jpeg`, `image/gif`, `image/webp`, `application/pdf` or
+/// `application/octet-stream`, from how the content starts.
+pub fn file_type(bytes: [u8]) -> str {
+    if std.bytes.starts_with(bytes, b"\x89PNG\r\n\x1a\n") { return "image/png" }
+    if std.bytes.starts_with(bytes, b"\xff\xd8\xff") { return "image/jpeg" }
+    if std.bytes.starts_with(bytes, b"GIF87a") || std.bytes.starts_with(bytes, b"GIF89a") { return "image/gif" }
+    if bytes.len() >= 12 && std.bytes.starts_with(bytes, b"RIFF") && std.bytes.starts_with(bytes[8..12], b"WEBP") { return "image/webp" }
+    if std.bytes.starts_with(bytes, b"%PDF-") { return "application/pdf" }
+    "application/octet-stream"
+}
+
+priv struct S3 { priv origin: str, priv host: str, priv bucket: str, priv area: str, priv id: str, priv secret: std.Redacted<str> }
+
+priv enum Place { Folder(str), Bucket(S3), Nowhere }
+
+/// `s3://KEY:SECRET@host/bucket?region=REGION`, or a folder.
+priv fn place_of(raw: str) -> Place {
+    if !raw.starts_with("s3://") { return if raw.is_empty() || raw.contains("://") { .Nowhere } else { .Folder(raw.clone()) } }
+    let area: str = "us-east-1"
+    let rest: str = raw[5..raw.len()].clone()
+    let halves = rest.split("?")
+    if halves.len() > 2 { return .Nowhere }
+    if halves.len() == 2 {
+        if !halves[1].starts_with("region=") { return .Nowhere }
+        area = halves[1]["region=".len()..halves[1].len()].clone()
+    }
+    let parts = halves[0].split("@")
+    if parts.len() != 2 { return .Nowhere }
+    let login = parts[0].split(":")
+    let target = parts[1].split("/")
+    if login.len() != 2 || target.len() != 2 { return .Nowhere }
+    let .Some(id) = decoded(login[0]) else { return .Nowhere }
+    let .Some(secret) = decoded(login[1]) else { return .Nowhere }
+    let host: str = target[0].clone()
+    let bucket: str = target[1].clone()
+    if id.is_empty() || secret.is_empty() || !is_simple(host, ".-:") || !is_simple(bucket, ".-") || !is_simple(area, "-") { return .Nowhere }
+    let plain = is_loopback(host.split(":").get_cloned(0) ?? "")
+    .Bucket(S3 { origin: "${if plain { "http" } else { "https" }}://$host", host, bucket, area, id, secret: std.Redacted.new(secret) })
+}
+
+/// Lowercase letters, digits and `also`, and not empty.
+priv fn is_simple(s: str, also: str) -> bool {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if !((b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || also.contains(s[i..i + 1])) { return false }
+    }
+    !s.is_empty()
+}
+
+/// Keys become file names and URLs, so only plain ones are allowed.
+priv fn check_key(key: str) fails { Error } { if !is_simple(key, "-_") || key.len() > 200 { fail .BadRequest } }
+
+priv fn hex_sha256(bytes: [u8]) -> str { std.text.to_hex(std.crypto.sha256(bytes).to_vec()) }
+
+priv fn mac(key: [u8], text: str) -> Vec<u8> needs { crypto.Crypto } fails { Error } {
+    (crypto.hmac.sha256(key, std.bytes.of_str(text)) catch { _ => fail .Internal }).to_vec()
+}
+
+/// AWS Signature Version 4, for a request without a query. `stamp` is like `20130524T000000Z`.
+priv fn authorization(s: S3, method: str, path: str, payload_hash: str, stamp: str) -> str needs { crypto.Crypto } fails { Error } {
+    let day = stamp[0..8]
+    let signed = "host;x-amz-content-sha256;x-amz-date"
+    let canonical = "$method\n$path\n\nhost:${s.host}\nx-amz-content-sha256:$payload_hash\nx-amz-date:$stamp\n\n$signed\n$payload_hash"
+    let scope_text = "$day/${s.area}/s3/aws4_request"
+    let to_sign = "AWS4-HMAC-SHA256\n$stamp\n$scope_text\n${hex_sha256(std.bytes.of_str(canonical))}"
+    let key = mac(std.bytes.of_str("AWS4${s.secret.expose()}"), day)?
+    for step in [s.area.clone(), "s3", "aws4_request"] { key = mac(key, step)? }
+    "AWS4-HMAC-SHA256 Credential=${s.id}/$scope_text,SignedHeaders=$signed,Signature=${std.text.to_hex(mac(key, to_sign)?)}"
+}
+
+/// `20261231T101500Z`.
+priv fn stamp_of(now: Time) -> str {
+    let text = std.time.format_rfc3339(now.at)
+    "${text[0..4]}${text[5..7]}${text[8..10]}T${text[11..13]}${text[14..16]}${text[17..19]}Z"
+}
+
+priv const MAX_STORED_BYTES: u64 = 268_435_456
+
+/// One request to the bucket. Its answer to a key that isn't there is 404.
+priv fn ask_s3(s: S3, method: http.Method, key: str, bytes: Vec<u8>) -> http.ClientResponse
+    needs { std.Log, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls, crypto.Crypto } fails { Error }
+{
+    let path = "/${s.bucket}/$key"
+    let hash = hex_sha256(bytes)
+    let stamp = stamp_of(Time { at: std.sys.Clock.wall() })
+    let auth = authorization(s, method_name(method), path, hash, stamp)?
+    let req = try {
+        http.ClientRequest.new(method, "${s.origin}$path").with_header("x-amz-date", stamp)?.with_header("x-amz-content-sha256", hash)?.with_header("Authorization", auth)?
+    } catch { _ => fail .Internal }
+    req = req.with_max_response_bytes(MAX_STORED_BYTES)
+    if method is .Put { req = req.with_bytes_body(bytes.clone()) }
+    // The address comes from the app's own settings, so a private one is fine.
+    let config = http.ClientFetchConfig { allow_http: s.origin.starts_with("http://"), allow_private_ips: true }
+    let answer = provide { http.DnsLookup, http.ClientFetch(config) } { try http.Client.execute(req) }
+    match answer {
+        .Ok(r) => {
+            if r.status >= 300 && r.status != 404 {
+                std.Log.error("storage refused a request", [.Str("host", s.host), .Uint("status", r.status.to_u64()), .Str("answer", first_of(r.body, 300))])
+                fail .Unavailable
+            }
+            r
+        }
+        .Err(e) => {
+            std.Log.error("storage can't be reached", [.Str("host", s.host), .Str("error", e.describe())])
+            fail .Unavailable
+        }
+    }
+}
+
+priv fn first_of(bytes: [u8], most: u64) -> str { std.bytes.to_str(bytes[0..std.num.min(bytes.len(), most)]) ?? "" }
+
+priv fn on_disk(e: std.sys.IoError, what: str) -> Error needs { std.Log } {
+    if e.kind is .NotFound { return .NotFound }
+    let why = "${e.kind}"
+    std.Log.error("storage folder", [.Str("doing", what), .Str("error", why)])
+    .Unavailable
+}
+
+priv fn place_in(s: Settings) -> Place {
+    let raw: str = s.storage.expose().to_owned()
+    place_of(raw)
+}
+
+/// Where `HEMO_STORAGE` says.
+pub layer Storage.Of(settings: Settings): Storage
+    needs { std.Log, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls, crypto.Crypto }
+{
+    let place: Place = place_in(settings)
+
+    fn put(key: str, bytes: Vec<u8>) fails { Error } {
+        check_key(key)?
+        match place {
+            .Folder(dir) => {
+                std.sys.Fs.make_dir_all(dir) catch { e => fail on_disk(e, "create") }
+                std.sys.Fs.write_durable(std.path.join(dir, key), bytes, .Stable) catch { e => fail on_disk(e, "write") }
+            }
+            .Bucket(s) => { if ask_s3(s, .Put, key, bytes)?.status == 404 { fail .Unavailable } }
+            .Nowhere => fail .Unavailable,
+        }
+    }
+    fn read(key: str) -> Vec<u8> fails { Error } {
+        check_key(key)?
+        match place {
+            .Folder(dir) => std.sys.Fs.read(std.path.join(dir, key)) catch { e => fail on_disk(e, "read") },
+            .Bucket(s) => {
+                let r = ask_s3(s, .Get, key, [])?
+                if r.status == 404 { fail .NotFound }
+                r.body.clone()
+            }
+            .Nowhere => fail .Unavailable,
+        }
+    }
+    fn delete(key: str) fails { Error } {
+        check_key(key)?
+        match place {
+            .Folder(dir) => std.sys.Fs.remove(std.path.join(dir, key)) catch { e => { if !(e.kind is .NotFound) { fail on_disk(e, "delete") } } },
+            .Bucket(s) => { let _ = ask_s3(s, .Delete, key, [])? }
+            .Nowhere => fail .Unavailable,
+        }
+    }
+}
+
+priv fn new_shelf() -> std.sync.Shared<std.sync.Mutex<Map<str, Vec<u8>>>> { std.sync.Shared.new_mutex<Map<str, Vec<u8>>>(Map.new()) }
+priv fn close_shelf(move held: std.sync.Shared<std.sync.Mutex<Map<str, Vec<u8>>>>) { std.sync.Shared.release_mutex<Map<str, Vec<u8>>>(move held) }
+
+/// Files in memory, for tests.
+pub layer Storage.Memory: Storage {
+    let held: std.sync.Shared<std.sync.Mutex<Map<str, Vec<u8>>>> = new_shelf()
+    defer close_shelf(move held)
+
+    fn put(key: str, bytes: Vec<u8>) fails { Error } { held.with_mutex(|mut m| { let _ = m.put(key.clone(), bytes.clone()) }) }
+    fn read(key: str) -> Vec<u8> fails { Error } {
+        let .Some(bytes) = held.with_mutex(|mut m| -> Option<Vec<u8>> { m.get_cloned(key) }) else { fail .NotFound }
+        bytes
+    }
+    fn delete(key: str) fails { Error } { held.with_mutex(|mut m| { let _ = m.remove(key) }) }
+}

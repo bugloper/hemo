@@ -51,6 +51,7 @@ pub fn install_tables() needs { sql.Db } fails { sql.Error } {
             seen_at TIMESTAMPTZ NOT NULL DEFAULT now()
         );
         $JOB_TABLES
+        $FILE_TABLES
         """)?
 }
 

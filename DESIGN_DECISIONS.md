@@ -70,3 +70,9 @@ Made while adding jobs, email and account recovery:
 47. **Mail never falls back to an unencrypted connection,** except on the same machine.
 48. **The password reset request does the same work for any address.** The account is looked up in the job, so the time the answer takes reveals nothing.
 49. **Roles are a column, and rules are functions.** A policy language would be one more thing to learn, and a Blood function is already type checked.
+
+Made while adding files and the cache:
+
+50. **hemo decides a file's type from its content,** and only images and PDFs open in the browser. The browser's claim is an attacker's to choose.
+51. **One size limit for all requests.** Blood can lower the limit for one route but not raise it, and holds a body in memory.
+52. **The cache is in memory.** A deployed app is one process today, so a shared cache would cost a network trip for nothing.

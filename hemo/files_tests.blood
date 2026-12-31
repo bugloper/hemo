@@ -1,0 +1,117 @@
+namespace hemo
+
+fn shown_form(body: str) -> str {
+    match try parse_multipart(std.bytes.of_str(body), "XX") {
+        .Ok(f) => {
+            let out: str = ""
+            for x in f.fields { out.push("${x.0}=${x.1};") }
+            for x in f.files { out.push("${x.0}:${x.1.name}:${x.1.bytes.len()};") }
+            out
+        }
+        .Err(_) => "refused",
+    }
+}
+
+test "uploads: fields and files are read as sent" {
+    let part = "--XX\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nHi\r\n"
+    let file = "--XX\r\ncontent-disposition: form-data; name=\"doc\"; filename=\"C:\\dir\\a \\\"b\\\".txt\"\r\nContent-Type: text/html\r\n\r\nx\r\n--X\r\n\r\n"
+    assert shown_form("$part$file--XX--\r\n") == "title=Hi;doc:a \"b\".txt:8;"
+    assert shown_form("--XX\r\nContent-Disposition: form-data; name=\"doc\"; filename=\"\"\r\n\r\n\r\n--XX--") == ""
+    assert shown_form("--XX--") == ""
+    for bad in ["", "--XY\r\n", "--XX", "--XX\r\n", part.clone(), "--XX\r\n\r\n\r\nx\r\n--XX--", "--XX\r\nContent-Disposition: form-data\r\n\r\nx\r\n--XX--", "$part--XXx"] {
+        assert shown_form(bad) == "refused"
+    }
+    assert shown_form("${part.repeat(100)}--XX--") == "refused"
+    assert boundary_of("multipart/form-data; charset=utf-8; boundary=\"a b\"") == .Some("a b")
+    assert boundary_of("multipart/form-data; boundary=abc") == .Some("abc")
+    for bad in ["multipart/form-data", "text/plain; boundary=a", "multipart/form-data; boundary=", "multipart/form-data; boundary=${"a".repeat(71)}"] { assert boundary_of(bad) is .None }
+    assert file_name("../../etc/passwd") == "passwd" && file_name("a\r\nb") == "ab" && file_name("..") == "file" && file_name("a/é\tü.png") == "éü.png"
+    assert file_name("é".repeat(150)).len() == 200
+}
+
+// An out-of-bounds index would end the server, so no input may cause one.
+test "uploads: damaged forms never crash" {
+    let whole = std.bytes.of_str("--XX\r\nContent-Disposition: form-data; name=\"t\"\r\n\r\né\r\n--XX\r\nContent-Disposition: form-data; name=\"d\"; filename=\"é/ü\\\"x\"\r\n\r\nabc\r\n--XX--\r\n")
+    let bytes: [u8; 8] = [0, 10, 13, 34, 45, 59, 92, 195]
+    let state: u64 = 12_345
+    let read: u64 = 0
+    for round in 0..20_000 {
+        let body = whole.clone()
+        for _ in 0..round % 4 {
+            state = (state * 1_103_515_245 + 12_345) % 2_147_483_648
+            body[state / 8 % body.len()] = bytes[state / 65_536 % 8]
+        }
+        state = (state * 1_103_515_245 + 12_345) % 2_147_483_648
+        let end = if state / 4_096 % 3 == 0 { state / 16 % (body.len() + 1) } else { body.len() }
+        if (try parse_multipart(body[0..end], "XX")) is .Ok(_) { read += 1 }
+        let _ = boundary_of("multipart/form-data;${std.bytes.to_str(body[0..end]) ?? ""}")
+    }
+    // Some were damaged and some weren't.
+    assert read > 2_000 && read < 18_000
+}
+
+test "files: saved, sent safely, and deleted by a job" {
+    provide { TestPlatform } {
+        let url = test_url()?
+        provide { TestDatabase(url, []), Db, DemoApp, Testing } {
+            let png = save_file(Upload { name: "a\"b;é.png", bytes: b"\x89PNG\r\n\x1a\nrest".to_vec() })?
+            let page = save_file(Upload { name: "x.html", bytes: b"<script>".to_vec() })?
+            assert png.content_type == "image/png" && png.size == 12 && page.content_type == "application/octet-stream"
+            assert files([page.id, 999, png.id])? == [png.clone(), page.clone()]
+            let r = send_file(png.id)?
+            assert r.body.as_bytes().len() == 12
+            assert r.headers.contains("inline; filename*=UTF-8''a%22b%3B%C3%A9.png") && r.headers.contains("sandbox")
+            assert send_file(page.id)?.headers.contains("attachment; ")
+            let key = sql"SELECT key FROM hemo_files WHERE id = ${png.id}".scalar<str>()?
+            delete_file(png.id)?
+            assert (try delete_file(png.id)) is .Err(.NotFound)
+            assert (try send_file(png.id)) is .Err(.NotFound)
+            assert Storage.read(key)?.len() == 12
+            assert hemo.testing.run_jobs()? == 0
+            assert (try Storage.read(key)) is .Err(.NotFound)
+        }
+    }
+}
+
+test "storage: a folder keeps files inside it" {
+    provide { std.sys.Host, std.Log.Null, crypto.Unaudited, tls.Unaudited } {
+        let dir = std.path.join("/tmp", "hemo-storage-${std.text.to_hex(std.sys.Random.bytes(8)?)}")
+        defer std.sys.Fs.remove_tree(dir) ?? ()
+        provide { Storage.Of(Settings { storage: std.Redacted.new(dir.clone()) }) } {
+            Storage.put("abc", b"one".to_vec())?
+            assert Storage.read("abc")? == b"one".to_vec()
+            Storage.delete("abc")?
+            Storage.delete("abc")?
+            assert (try Storage.read("abc")) is .Err(.NotFound)
+            for bad in ["", "../x", "a/b", ".env", "A"] { assert (try Storage.put(bad, [])) is .Err(.BadRequest) }
+        }
+    }
+}
+
+test "storage: S3 settings are read strictly, and requests are signed as AWS does" {
+    // Checked against an independent implementation of Signature Version 4.
+    let .Bucket(s) = place_of("s3://AKIAIOSFODNN7EXAMPLE:wJalrXUtnFEMI%2FK7MDENG%2FbPxRfiCYEXAMPLEKEY@s3.amazonaws.com/examplebucket?region=us-east-1") else { assert false; return }
+    provide { crypto.Unaudited } {
+        assert authorization(s, "GET", "/examplebucket/test", hex_sha256([]), "20130524T000000Z")?.ends_with("Signature=2b1f39507d0143f452314e4ba81362dadb8c169ec64f96902a21c3699b32d805")
+    }
+    let .Bucket(local) = place_of("s3://a:b@127.0.0.1:9000/files") else { assert false; return }
+    assert local.origin == "http://127.0.0.1:9000" && s.origin == "https://s3.amazonaws.com"
+    for bad in ["", "s3://", "s3://host/bucket", "s3://a:b@host", "s3://a:b@host/b/c", "s3://a:b@host/b?x=1", "s3://a:b@ho st/b", "https://x"] { assert place_of(bad) is .Nowhere }
+    assert stamp_of(Time { at: std.time.parse_rfc3339("2026-12-31T10:15:09.123Z")? }) == "20261231T101509Z"
+}
+
+test "cache: keeps a value until it expires or is forgotten" {
+    provide { std.sys.Host, Cache.Memory } {
+        let made: u64 = 0
+        for _ in 0..3 { assert cached<u64, std.NotFound>("k", 60, || -> u64 { made += 1; made }) == 1 }
+        Cache.forget("k")
+        assert cached<u64, std.NotFound>("k", 0, || -> u64 { 7 }) == 7
+        Cache.write("short", "x", 1)
+        assert Cache.read("short") == .Some("x")
+        std.sys.Clock.sleep(std.time.millis(1_050))
+        assert Cache.read("short") is .None
+        // A failure is passed on and not kept.
+        assert (try cached<u64, std.NotFound>("f", 60, || -> u64 { fail std.NotFound {} })) is .Err(_)
+        assert Cache.read("f") is .None
+    }
+}

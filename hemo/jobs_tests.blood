@@ -145,5 +145,5 @@ test "mail: SMTP_URL is read strictly" {
     let .Some(t) = parse_smtp("smtps://mail.example.com") else { assert false; return }
     assert t.implicit_tls && t.port == 465 && t.user.is_empty()
     for bad in ["http://x", "smtp://", "smtp://a@b", "smtp://a:b@c@d", "smtp://h:0", "smtp://h:70000", "smtp://h:x"] { assert parse_smtp(bad) is .None }
-    assert reply_line("250-SIZE") == .Some((250, false)) && reply_line("250 ok") == .Some((250, true)) && reply_line("hi") is .None
+    assert reply_line("250-SIZE") == .Some((250, false)) && reply_line("250 ok") == .Some((250, true)) && reply_line("hi") is .None && reply_line("éé") is .None && reply_line("250é") == .Some((250, false))
 }

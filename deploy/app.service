@@ -7,8 +7,11 @@ StartLimitIntervalSec=0
 User={{ app }}
 ExecStart=/srv/{{ app }}/slots/%i/app
 WorkingDirectory=/srv/{{ app }}/slots/%i
-Environment=HEMO_ENV=production HOST=%i PORT=3000 APP_URL=https://{{ domain }}
+Environment=HEMO_ENV=production HOST=%i PORT=3000 APP_URL=https://{{ domain }} HEMO_STORAGE=/var/lib/hemo/{{ app }}
 EnvironmentFile=/etc/hemo/{{ app }}.env
+# The only folder it can write to: uploaded files.
+StateDirectory=hemo/{{ app }}
+StateDirectoryMode=0700
 SyslogIdentifier={{ app }}-%i
 Restart=always
 RestartSec=1

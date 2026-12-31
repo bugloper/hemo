@@ -101,7 +101,7 @@ priv fn settle(c: Claimed, by: str, failure: Option<str>) needs { sql.Db } fails
 }
 
 /// Runs one attempt and says why it failed.
-priv fn attempt(c: Claimed, boot_id: u64, env: Env, url: str) -> Option<str> needs { App, Database, Mail, Recorder, std.Log, std.sys.Clock } {
+priv fn attempt(c: Claimed, boot_id: u64, env: Env, url: str) -> Option<str> needs { App, Database, Mail, Storage, Recorder, std.Log, std.sys.Clock } {
     if c.attempts > MAX_ATTEMPTS_OF_A_JOB { return .Some("the server stopped each time it ran this job") }
     let started = std.sys.Clock.now()
     Recorder.begin()
@@ -111,6 +111,8 @@ priv fn attempt(c: Claimed, boot_id: u64, env: Env, url: str) -> Option<str> nee
     let job = Job { id: c.id, name: c.name.clone(), attempt: c.attempts, input: c.input.clone(), context }
     let failure: Option<str> = if job.name == MAIL_JOB {
         match try Mail.send(job.input<Message>() ?? Message { to: "", subject: "", text: "" }) { .Ok(_) => .None, .Err(e) => .Some("$e") }
+    } else if job.name == DELETE_FILE_JOB {
+        match try { Storage.delete(job.input<str>()?)? } { .Ok(_) => .None, .Err(e) => .Some("$e") }
     } else {
         match try App.perform(job) { .Ok(_) => .None, .Err(e) => .Some("$e") }
     }
@@ -125,7 +127,7 @@ priv fn attempt(c: Claimed, boot_id: u64, env: Env, url: str) -> Option<str> nee
 }
 
 /// Runs one job if any is due.
-priv fn run_one(by: str, boot_id: u64, env: Env, url: str, running: std.sync.Shared<std.sync.Atomic<i64>>) -> bool needs { App, Database, Mail, Recorder, std.Log, std.sys.Clock } fails { sql.Error } {
+priv fn run_one(by: str, boot_id: u64, env: Env, url: str, running: std.sync.Shared<std.sync.Atomic<i64>>) -> bool needs { App, Database, Mail, Storage, Recorder, std.Log, std.sys.Clock } fails { sql.Error } {
     let .Some(c) = provide { Db } { claim(by)? } else { return false }
     running.with(|a| a.store(c.id, .Release))
     let failure = attempt(c, boot_id, env, url)
@@ -135,7 +137,7 @@ priv fn run_one(by: str, boot_id: u64, env: Env, url: str, running: std.sync.Sha
 }
 
 /// Runs jobs until cancelled, looking for new ones once a second. The job in progress finishes first.
-priv fn keep_working(by: str, boot_id: u64, env: Env, url: str) needs { App, Database, Mail, Recorder, std.Log, std.sys.Clock, std.tasks.Tasks } {
+priv fn keep_working(by: str, boot_id: u64, env: Env, url: str) needs { App, Database, Mail, Storage, Recorder, std.Log, std.sys.Clock, std.tasks.Tasks } {
     let running = std.sync.Shared.new_atomic<i64>(0)
     defer std.sync.Shared.release_atomic<i64>(move running)
     scope {
@@ -158,7 +160,7 @@ priv fn keep_working(by: str, boot_id: u64, env: Env, url: str) needs { App, Dat
 }
 
 /// Runs `count` workers until cancelled.
-priv fn work_all(count: u64, by: str, boot_id: u64, env: Env, url: str) needs { App, Database, Mail, Recorder, std.Log, std.sys.Clock, std.tasks.Tasks } {
+priv fn work_all(count: u64, by: str, boot_id: u64, env: Env, url: str) needs { App, Database, Mail, Storage, Recorder, std.Log, std.sys.Clock, std.tasks.Tasks } {
     if count == 0 { return }
     scope {
         let one = fork { keep_working(by, boot_id, env, url) }

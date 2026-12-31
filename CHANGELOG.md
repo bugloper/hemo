@@ -22,6 +22,9 @@
 - Background jobs in Postgres: `hemo.enqueue`, `App.perform`, schedules, retries, and failed jobs in `/hemo`.
 - Email over SMTP: `hemo.deliver`, `SMTP_URL`, `MAIL_FROM` and `APP_URL`.
 - Accounts: email verification, password reset, API tokens and roles.
+- File uploads: `hemo.read_upload_form`, `save_file`, `send_file`, and storage in a folder or in S3 (`HEMO_STORAGE`).
+- `hemo.cached` and `hemo.Cache`.
+- **Changed:** `main.blood` must provide `hemo.Storage.Of(settings)` if the app uses files, and `hemo db migrate` creates `hemo_files`.
 - TLS now runs on AWS-LC instead of Blood's own code. Apps need `tls.awslc` in their `package.blood`, and the two grants in `workspace.blood` must go.
 - **Changed:** `hemo.Identity.Session(hemo.session_token(...))` is now `hemo.Identity.Of(hemo.credentials(...))`. `hemo.SESSION_TABLES` gained two tables, so an app that already ran that migration must add `hemo_tokens` and `hemo_links` in a new one.
 - `hemo new`, `generate controller`, `server`, `routes` and `test`.

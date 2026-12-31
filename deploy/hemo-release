@@ -22,6 +22,7 @@ die() {
 
 lock() { exec 9>"/run/hemo-$app.lock"; flock -n 9 || die "another deploy is running"; }
 lock_backup() { exec 8>"/run/hemo-$app-backup.lock"; flock -n 8 || die "a backup is running"; }
+files=/var/lib/hemo/$app # uploads, unless HEMO_STORAGE says otherwise
 active_slot() { cat "$home/active" 2>/dev/null || true; }
 release_on() { basename "$(readlink "$home/slots/$1" 2>/dev/null)" 2>/dev/null || true; }
 check_id() { [[ $1 =~ ^[0-9]{14}-[0-9a-f]{7,40}$ ]] || die "bad release id"; }
@@ -70,9 +71,11 @@ shared_server() {
         shift 2
         # Docker takes values as they are, while systemd's file quotes them.
         sed -E 's/^([A-Z0-9_]+)="(.*)"$/\1=\2/; s/\\(["\\])/\1/g' "$env" > "$plain"
+        grep -q '^HEMO_STORAGE=' "$plain" || echo HEMO_STORAGE=/storage >> "$plain"
+        install -d -o 65534 -g 65534 -m 700 "$files"
         # shellcheck disable=SC2086 # `run --rm` is two words
         docker $verb --env-file "$plain" -e HEMO_ENV=production -e HOST=0.0.0.0 -e PORT=3000 -e "APP_URL=https://$DOMAIN" \
-            -v "$home/releases/$id/app:/app:ro" -v /etc/ssl/certs:/etc/ssl/certs:ro --user 65534:65534 --read-only --tmpfs /tmp --cap-drop ALL \
+            -v "$home/releases/$id/app:/app:ro" -v /etc/ssl/certs:/etc/ssl/certs:ro -v "$files:/storage" --user 65534:65534 --read-only --tmpfs /tmp --cap-drop ALL \
             --security-opt no-new-privileges --memory 512m --memory-swap 512m --cpus 1 --pids-limit 512 "$@" || code=$?
         rm -f "$plain"
         return "$code"
@@ -324,7 +327,7 @@ SQL
         if [ -z "$RESTIC_REPOSITORY" ]; then say "no backup destination is set, so this copy is lost if the server is"; exit 0; fi
         grep -q '^RESTIC_PASSWORD=' "$backup_env" || die "RESTIC_PASSWORD is not set, so nothing was copied to $RESTIC_REPOSITORY"
         in_restic cat config >/dev/null 2>&1 || in_restic init
-        in_restic backup --quiet --tag "$app" --host "$app" "$file"
+        in_restic backup --quiet --tag "$app" --host "$app" "$file" $([ ! -d "$files" ] || echo "$files")
         in_restic forget --quiet --tag "$app" --group-by tags --keep-daily "$KEEP_DAYS" --prune
         say "copied to $RESTIC_REPOSITORY"
         ;;
@@ -336,6 +339,7 @@ SQL
         if [ -n "$RESTIC_REPOSITORY" ]; then
             in_restic restore latest --quiet --tag "$app" --target "$work"
             dump=$(find "$work" -name '*.dump' | head -n 1)
+            say "restored $(find "$work$files" -type f 2>/dev/null | wc -l) uploaded files into a temporary folder"
         else
             dump=$(latest_dump)
         fi

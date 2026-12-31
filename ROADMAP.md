@@ -1,6 +1,6 @@
 # Roadmap
 
-Phases 1 to 3 are built. Phase 5 is built except for the cache. CI runs the tests, then generates, builds and serves an app, on Ubuntu 24.04 x64 and arm64. A phase is finished when its exit test passes. No dates: Blood's rate of change makes them guesses.
+Phases 1 to 3 and 5 are built. Of phase 6, uploads and S3 are built. CI runs the tests, then generates, builds and serves an app, on Ubuntu 24.04 x64 and arm64. A phase is finished when its exit test passes. No dates: Blood's rate of change makes them guesses.
 
 | Phase | Scope | Exit test |
 |---|---|---|
@@ -56,7 +56,10 @@ The order is Identity, then observability steps O1 to O3, then deployment, then 
 | Deploying to your own server: `setup`, `deploy`, `rollback`, `status`, `logs`, `secrets`, `backup` | Tested on Ubuntu 24.04, arm64 in a local VM and x64 in CI. Not tried: a rented server, a public certificate in this mode, S3 backups |
 | Deploying beside other sites (`[shared]`) | Tested in a local arm64 VM, and used on a real x64 server with a public certificate; not in CI |
 | Creating servers (DigitalOcean first), security audit, several servers | Not started |
-| Phase 4 (example app), cache, Phase 6 | Not started |
+| Uploads, files in a folder | Tested, with 20,000 damaged forms |
+| Files in S3 | Signing tested; checked live against rclone's S3 server. Not tried: AWS, R2 or another provider |
+| Cache | Tested |
+| Phase 4 (example app), compression, load and soak tests | Not started |
 
 ## Phase 1 results
 

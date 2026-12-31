@@ -63,7 +63,7 @@ priv fn random_u64() -> u64 needs { std.sys.Random } fails { std.os.Errno } {
 
 /// Serves the application until SIGINT or SIGTERM, then lets open requests finish.
 pub fn serve(settings: Settings)
-    needs { App, Database, Mail, Recorder, std.Log, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random }
+    needs { App, Database, Mail, Storage, Recorder, std.Log, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random }
     fails { BootError, http.RouteConflict, http.WorkerLimitExceeded, std.sys.IoError, std.os.Errno }
 {
     check_routes()?
@@ -120,7 +120,7 @@ pub fn serve(settings: Settings)
 /// The body of an application's `main`. With no arguments it serves; `routes` prints the route
 /// table and `db ...` manages the database. Returns the exit code.
 pub fn main(settings: Settings, contract: http.ApiContract, migrations: [Migration]) -> u8
-    needs { App, Database, Recorder, std.Log, std.tasks.Tasks, std.sys.Env, std.sys.Stdio, std.sys.Signals, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, crypto.Crypto, tls.Tls }
+    needs { App, Database, Recorder, std.Log, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Signals, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, crypto.Crypto, tls.Tls }
 {
     let args = std.os.args()
     if args.len() == 1 && args[0] == "routes" { return print_routes(contract) }
@@ -133,7 +133,8 @@ pub fn main(settings: Settings, contract: http.ApiContract, migrations: [Migrati
     if url.is_empty() {
         if !migrations.is_empty() { return boot_failed("DATABASE_URL is not set") }
     } else if !is_database_url(url) { return boot_failed("DATABASE_URL is not a valid postgres:// URL") }
-    try { provide { Mail.Of(settings) } { serve(settings)? }; 0 } catch {
+    if place_in(settings) is .Nowhere { return boot_failed("HEMO_STORAGE is neither a folder nor a valid s3:// URL") }
+    try { provide { Mail.Of(settings), Storage.Of(settings) } { serve(settings)? }; 0 } catch {
         BootError.NotOnWorker { pattern } => boot_failed("route `$pattern` must set `body_plan: .Worker`"),
         BootError.RouteIds => boot_failed("application route ids must be 0..n"),
         BootError.BadHost { host } => boot_failed("HOST `$host` is not an IPv4 address"),
