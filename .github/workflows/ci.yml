@@ -40,6 +40,10 @@ jobs:
 
   # These machines are real Ubuntu servers with systemd, so one can deploy to itself.
   deploy:
+    strategy:
+      fail-fast: false
+      matrix:
+        server: ["", shared]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -50,4 +54,4 @@ jobs:
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - run: blood build --release cli -o bin/hemo
       - name: Setting up a server and deploying under load works
-        run: scripts/check-deploy.sh
+        run: scripts/check-deploy.sh ${{ matrix.server }}

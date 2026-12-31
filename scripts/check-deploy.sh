@@ -2,10 +2,12 @@
 # Sets up this machine as a server and deploys to it while it is under load. It changes the
 # machine's firewall, SSH settings and packages, so it only runs in CI.
 # Needs bin/hemo, Ubuntu 24.04, and a user that can use sudo.
+# With `shared`, the machine already serves another site from Docker, which must not notice.
 set -euo pipefail
 [ "${GITHUB_ACTIONS:-}" = true ] || { echo "check-deploy: only for CI, because it reconfigures the machine" >&2; exit 1; }
 root="$(cd "$(dirname "$0")/.." && pwd)"
 hemo="$root/bin/hemo"
+shared=${1:-}
 fail() { echo "check-deploy: $*" >&2; sudo journalctl -n 60 --no-pager >&2; exit 1; }
 
 mkdir -p ~/.ssh
@@ -14,38 +16,92 @@ cat ~/.ssh/id_ed25519.pub >> ~/.ssh/authorized_keys
 chmod 700 ~/.ssh && chmod 600 ~/.ssh/authorized_keys
 sudo systemctl start ssh
 
+login=$(id -un) admin=hemo
+in_database() { sudo -u postgres psql -Atc "$1" shop; }
+neighbour() { :; }
+if [ -n "$shared" ]; then
+    login=root admin=root
+    in_database() { sudo docker exec -u postgres hemo-shop-db psql -Atc "$1" shop; }
+    # What must be the same afterwards: the other containers, SSH settings and packages.
+    neighbour() { sudo docker inspect caddy client -f '{{.Id}} {{.State.StartedAt}}'; sudo sshd -T | sha256sum; dpkg -l | sha256sum; }
+    sudo mkdir -p /root/.ssh /opt/proxy/sites
+    sudo cp ~/.ssh/authorized_keys /root/.ssh/authorized_keys
+    echo 'import sites/*.caddy' | sudo tee /opt/proxy/Caddyfile >/dev/null
+    printf 'client.localhost {\n\treverse_proxy client:80\n}\n' | sudo tee /opt/proxy/sites/client.caddy >/dev/null
+    sudo docker network create edge
+    sudo docker run -q -d --name client --network edge caddy:2 caddy respond --listen :80 "client site"
+    sudo docker run -q -d --name caddy --network edge -p 80:80 -p 443:443 -v /opt/proxy/Caddyfile:/etc/caddy/Caddyfile:ro \
+        -v /opt/proxy/sites:/etc/caddy/sites:ro caddy:2 caddy run --config /etc/caddy/Caddyfile --adapter caddyfile
+fi
+
 cd "$(mktemp -d)"
 "$hemo" new shop
 cd shop
 blood pkg lock
 "$hemo" generate scaffold Post title:str
+"$hemo" generate controller Uploads
+cat > app/controllers/uploads.blood <<'BLOOD'
+namespace shop
+
+@derive(http.Api)
+pub service Uploads {
+    @http.post(path: "/", body_plan: .Worker)
+    @http.request(req)
+    fn add(req: http.Request) -> hemo.File fails { hemo.Error }
+    @http.get(path: "/{id}", body_plan: .Worker)
+    fn show(id: i64) -> http.Response fails { hemo.Error }
+}
+
+pub layer Uploads.Live: Uploads needs { sql.Db, hemo.Storage, hemo.Secrets } {
+    fn add(req: http.Request) -> hemo.File fails { hemo.Error } {
+        let .Some(upload) = hemo.read_upload_form(req)?.file("file") else { fail .Invalid }
+        hemo.save_file(upload)?
+    }
+    fn show(id: i64) -> http.Response fails { hemo.Error } { hemo.send_file(id)? }
+}
+BLOOD
+rm app/controllers/uploads_tests.blood
 "$hemo" generate server production 127.0.0.1 shop.localhost
-echo yes | "$hemo" setup production --as "$(id -un)"
+if [ -n "$shared" ]; then
+    printf '[shared]\nuser = "root"\ncaddy = "caddy"\nnetwork = "edge"\nsites = "/opt/proxy/sites"\n' >> infra/production.toml
+fi
+before=$(neighbour)
+echo yes | "$hemo" setup production $([ -n "$shared" ] || echo "--as $login")
 "$hemo" setup production --check | tee ../again.log
 grep -q 'changed=0 .*failed=0' ../again.log || fail "running setup again would change something"
 
+# The app's tests need a Postgres of their own.
+if [ -n "$shared" ]; then sudo systemctl start postgresql; fi
 sudo -u postgres psql -qc "CREATE ROLE ci LOGIN SUPERUSER PASSWORD 'ci'"
 sudo -u postgres createdb ci_test
 export TEST_DATABASE_URL="postgres://ci:ci@127.0.0.1:5432/ci_test?sslmode=disable"
 git init -q && git add -A && git -c user.name=ci -c user.email=ci@localhost commit -qm one
 "$hemo" deploy production
 
-python3 "$root/scripts/load.py" 40 > ../load.log &
+site() { curl -fsSk --resolve shop.localhost:443:127.0.0.1 "$@"; }
+head -c 300000 /dev/urandom > ../upload
+site -F "file=@../upload" https://shop.localhost/uploads; echo
+
+python3 "$root/scripts/load.py" 40 ${shared:+client.localhost} > ../load.log &
 load=$!
 git -c user.name=ci -c user.email=ci@localhost commit -q --allow-empty -m two
 "$hemo" deploy production
 "$hemo" rollback production
 printf '#!/bin/sh\n[ "$1" = db ] || { echo "I am broken"; exit 1; }\n' > ../broken
-if ssh -o UserKnownHostsFile=infra/.state/known_hosts hemo@127.0.0.1 sudo hemo-release shop deploy \
+if ssh -o UserKnownHostsFile=infra/.state/known_hosts "$admin@127.0.0.1" sudo hemo-release shop deploy \
     20990101000000-abcdef0 "$(sha256sum ../broken | cut -d' ' -f1)" "$(realpath ../broken)" > ../broken.log 2>&1; then fail "a broken release was accepted"; fi
 grep -q "I am broken" ../broken.log || fail "a broken release's output wasn't shown"
 wait "$load" || { cat ../load.log; fail "requests were lost"; }
 cat ../load.log
 written=$(sed -n 's/^written //p' ../load.log)
-[ "$(sudo -u postgres psql -Atc 'SELECT count(*) FROM posts' shop)" = "$written" ] || fail "writes were lost"
+[ "$(in_database 'SELECT count(*) FROM posts')" = "$written" ] || fail "writes were lost"
 
 "$hemo" backup run production
 "$hemo" backup check production | tee ../backup.log
 grep -q "^$written rows in posts" ../backup.log || fail "the backup is incomplete"
 "$hemo" status production
+
+# Two releases later the upload is still there.
+site https://shop.localhost/uploads/1 | cmp - ../upload || fail "the uploaded file was lost"
+[ "$(neighbour)" = "$before" ] || fail "setup or a deploy changed something that isn't the app's"
 echo "deploy: ok"
