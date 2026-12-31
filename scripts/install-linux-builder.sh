@@ -19,7 +19,7 @@ esac
 
 tools="$HOME/.hemo/tools"
 # Changes to the wrappers below need a new number, so that they replace an existing install.
-wanted="$ZIG_VERSION wrappers-1"
+wanted="$ZIG_VERSION wrappers-2"
 if [ "$(cat "$tools/zig/installed" 2>/dev/null)" = "$wanted" ]; then
     echo "The Linux builder is already installed: $tools/zig"
     exit 0
@@ -46,7 +46,7 @@ mv "$work/zig-$host-$ZIG_VERSION/lib" "$new/include/zig"
 mv "$work/zig-$host-$ZIG_VERSION/LICENSE" "$new/LICENSE"
 
 # Zig names processors differently from Clang and lacks a few linker options. The dropped ones:
-# - push-state, pop-state, icf, nopack-relative-relocs: size and tidiness only.
+# - push-state, pop-state, icf, (no)pack-relative-relocs: size and tidiness only.
 # - no-dependent-libraries: stops an object file from asking for extra libraries. None of the C
 #   libraries that hemo and Blood ship ask for any.
 for arch in aarch64 x86_64; do
@@ -61,7 +61,7 @@ for x in "\$@"; do
     case "\$x" in -c|-E|-S|-r|-shared) link= ;; esac
     case "\$x" in
         --target=*|-fuse-ld=*|--ld-path=*|--) ;;
-        -Wl,--no-dependent-libraries|-Wl,--push-state|-Wl,--pop-state|-Wl,--icf=safe|-Wl,-z,nopack-relative-relocs) ;;
+        -Wl,--no-dependent-libraries|-Wl,--push-state|-Wl,--pop-state|-Wl,--icf=safe|-Wl,-z,nopack-relative-relocs|-Wl,-z,pack-relative-relocs) ;;
         -march=armv8.2-a+dotprod+lse) set -- "\$@" -mcpu=generic+v8_2a+dotprod+lse ;;
         -march=x86-64-v3) set -- "\$@" -mcpu=x86_64_v3 ;;
         *) set -- "\$@" "\$x" ;;
