@@ -26,6 +26,17 @@ test "new writes an app and vendors the framework without its tests" {
     }
 }
 
+test "new leaves nothing behind when the framework can't be read, and skips hidden files" {
+    provide { std.sys.MemFs } {
+        seed()?
+        std.sys.Fs.write("fw/._app.blood", [0xFFu8])?
+        let _ = new_app("fine", "fw")?
+        std.sys.Fs.write("fw/app.blood", [0xFFu8])?
+        assert (try { new_app("broken", "fw")?; false } catch { std.Malformed { .. } => true, _ => false })
+        assert !std.sys.Fs.exists("broken")?
+    }
+}
+
 test "a refused controller changes nothing" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("app/controllers")?

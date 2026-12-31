@@ -124,8 +124,8 @@ Read from the environment, then `.env`, then these defaults:
 
 ## Running a build
 
-`blood build --release -o bin/app`, then run `bin/app`. It drains on SIGINT and SIGTERM. Point health checks at `/up` (process is running) and `/ready` (accepting traffic). Put a TLS proxy and a supervisor in front: an out-of-bounds index in a controller ends the whole process.
+`blood build --release -o bin/app`, then run `bin/app`. It drains on SIGINT and SIGTERM. Point health checks at `/up` (process is running) and `/ready` (accepting traffic). `/ready` answers 503 until the database has answered once. Put a TLS proxy and a supervisor in front: an out-of-bounds index in a controller ends the whole process.
 
 ## More
 
-[Architecture](ARCHITECTURE.md) · [Decisions](DESIGN_DECISIONS.md) · [Roadmap](ROADMAP.md) · [Blood capabilities](docs/BLOOD.md) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md)
+[Architecture](ARCHITECTURE.md) · [Decisions](DESIGN_DECISIONS.md) · [Roadmap](ROADMAP.md) · [Blood capabilities](docs/BLOOD.md) · [Observability](docs/OBSERVABILITY.md) · [Deployment](docs/INFRASTRUCTURE.md) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md)

@@ -33,16 +33,18 @@ pub fn new_app(path: str, framework: str) -> Vec<str> needs { std.sys.Fs } fails
         (".gitignore", GITIGNORE.clone()),
         ("README.md", README.clone()),
     ]
+    let vendored: Vec<(str, str)> = []
+    // Read before anything is written, so a framework that can't be read leaves no half-made app.
+    for entry in std.sys.Fs.list(framework)? {
+        if entry.name.starts_with(".") || !entry.name.ends_with(".blood") || entry.name.ends_with("_tests.blood") { continue }
+        vendored.push(("vendor/hemo/${entry.name}", std.sys.Fs.read_text(std.path.join(framework, entry.name))?))
+    }
     let written: Vec<str> = []
     for f in files {
         write_new(std.path.join(path, f.0), f.1.replace("NAME", name))?
         written.push(f.0.clone())
     }
-    for entry in std.sys.Fs.list(framework)? {
-        if !entry.name.ends_with(".blood") || entry.name.ends_with("_tests.blood") { continue }
-        let text = std.sys.Fs.read_text(std.path.join(framework, entry.name))?
-        write_new(std.path.join(path, "vendor/hemo/${entry.name}"), text)?
-    }
+    for f in vendored { write_new(std.path.join(path, f.0), f.1)? }
     written.push("vendor/hemo/")
     written
 }

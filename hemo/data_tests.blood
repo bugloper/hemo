@@ -210,3 +210,13 @@ test "Time survives JSON and refuses nonsense" {
     assert std.json.decode<Time>(std.json.encode(t))? == t
     assert (try std.json.decode<Time>("\"soon\"")) is .Err(_)
 }
+
+test "the server waits for the database to answer before it is ready" {
+    let reached = std.sync.Shared.new_atomic<bool>(false)
+    defer std.sync.Shared.release_atomic<bool>(move reached)
+    provide { TestPlatform } {
+        let url = test_url()?
+        provide { TestDatabase(url, []), std.tasks.PoolTasks } { await_database(reached) }
+    }
+    assert reached.with(|a| a.load(.Acquire))
+}

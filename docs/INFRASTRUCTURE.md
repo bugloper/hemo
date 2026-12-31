@@ -1,6 +1,6 @@
 # Infrastructure and deployment: proposal
 
-Status: **proposed. Nothing here is implemented.** It needs your approval first; the decisions are listed at the end.
+Status: **approved on 2026-12-31. Only step I0 is done.** The decisions are listed at the end.
 
 **[T]** means I ran it on Blood v0.0.28 on this Mac. **[D]** means it comes from documentation. Anything unmarked is design.
 
@@ -24,14 +24,14 @@ Status: **proposed. Nothing here is implemented.** It needs your approval first;
 | Migrations | Safe when several processes start them together **[T]** |
 | Release size | A small hemo app is a 1.1 MB binary on macOS **[T]** |
 | **Building for Linux on a Mac** | **Failed [T].** Homebrew's `lld` and `zig` are broken on this Mac, and the musl target needs a sysroot. Blood documents glibc cross-builds with a wrapper **[D]** |
-| Running hemo on Linux | Never tried. Blood tests linux-x64 in its own CI **[D]** |
-| `tofu`, `ansible`, `caddy`, a local VM tool | Not installed here. Docker is installed but not running |
+| Running hemo on Linux | Tests pass on Ubuntu 24.04 arm64, and a generated app builds and serves there **[T]** |
+| Test machine | A local Ubuntu VM with Lima. `tofu` and `caddy` are not installed yet |
 
 ### Gaps in hemo to close first
 
-1. A Linux build and a test run on Linux.
-2. `/ready` ignores the database. A release with a wrong `DATABASE_URL` would pass its health check.
-3. hemo can't use Redis yet (cache and jobs are Phase 5) and has no metrics (Phase 6). Installing Redis before then would give apps a service they can't reach.
+1. Done: a Linux build and a test run on Linux.
+2. Done: `/ready` answers 503 until the database has answered once, so a release with a wrong `DATABASE_URL` fails its health check.
+3. hemo can't use Redis yet (cache and jobs are Phase 5) and has no metrics ([observability](OBSERVABILITY.md)). Installing Redis before then would give apps a service they can't reach.
 
 ### Unaudited cryptography
 
@@ -198,7 +198,7 @@ In CI, `apply` needs `--approve <plan id>`, never a bare `--yes`.
 
 ## Server configuration
 
-cloud-init does only what must happen before the first login: create the `deploy` user, install its key, and turn off password and root login. Ansible does the rest, for three reasons: its modules are idempotent, `--check --diff` previews a change, and it is widely reviewed. The price is Python and Ansible on the machine that deploys.
+cloud-init does only what must happen before the first login: create the `deploy` user, install its key, and turn off password and root login. Ansible does the rest, for three reasons: its modules are idempotent, `--check --diff` previews a change, and it is widely reviewed. The price is Ansible on the machine that deploys. `scripts/install-ansible.sh` installs a pinned version with its own Python, because Ansible 2.22 needs Python 3.13 and Ubuntu 24.04 has 3.12. It is tested on Ubuntu.
 
 Start with **Ubuntu 24.04 LTS**, x64. It is what Blood tests on. Add other systems only when tests run on them.
 
@@ -343,13 +343,14 @@ Changes from your order, and why:
 | hemo destroys something valuable | Saved plans, typed confirmation, a separate check for data |
 | Python and Ansible are a heavy dependency | Isolate behind `configure/`, so it can be replaced |
 
-## Decisions needed
+## Decisions
 
-1. **Start with your own server, then DigitalOcean?** I recommend yes.
-2. **Ansible for server configuration?** I recommend yes, despite needing Python.
-3. **TOML with one complete file per environment?** I recommend yes.
-4. **Where may I test?** I recommend a local Ubuntu VM with Lima, which I would need to install. The DigitalOcean step needs a separate test account and a spending limit from you.
-5. **What comes first: this, or hemo's Phase 3 (login, sessions, permissions)?** I recommend I0 next, because it shows whether hemo runs on Linux at all. Then Phase 3, then I1: most apps need login before they are worth deploying.
+1. Start with your own server, then DigitalOcean.
+2. Ansible configures servers. A script installs it for people without Python.
+3. TOML, with one complete file per environment.
+4. Tests run on a local Ubuntu VM with Lima. DigitalOcean needs a test account and a spending limit first.
+5. Order: Linux, then login and permissions, then observability, then deployment.
+6. The repository is public.
 
 ## Sources
 

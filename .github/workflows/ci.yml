@@ -1,0 +1,39 @@
+name: CI
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: hemo
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: hemo_test
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 2s --health-timeout 5s --health-retries 15
+    env:
+      TEST_DATABASE_URL: postgres://hemo:ci@127.0.0.1:5432/hemo_test?sslmode=disable
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Blood
+        run: |
+          curl --proto '=https' -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.28
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: blood check --all-errors
+      - run: blood test
+      - run: blood build --release cli -o bin/hemo
+      - name: A generated app works
+        run: scripts/check-generated-app.sh

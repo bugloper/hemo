@@ -1,6 +1,6 @@
 # Design decisions
 
-Decisions 1 to 12 were reviewed and accepted on 2026-12-30. Decisions 13 to 24 were made while building Phases 1 and 2 and have not been reviewed.
+Decisions 1 to 12 were reviewed and accepted on 2026-12-30. Decisions 13 to 25 were made while building Phases 1 and 2 and have not been reviewed.
 
 1. **Modular monolith.** One `hemo` package with namespaces, plus a CLI package.
 2. **PostgreSQL first.** Through `sql.pg`. SQLite stays available for fast tests, but features that depend on Postgres are tested on Postgres.
@@ -27,3 +27,9 @@ Decisions 1 to 12 were reviewed and accepted on 2026-12-30. Decisions 13 to 24 w
 22. **Each database test gets its own schema,** not a transaction that is rolled back. Tests can commit and run in parallel, at the price of running every migration per test.
 23. **Migrations are SQL.** hemo runs, orders, locks and reverses them, but doesn't wrap `CREATE TABLE` in an API.
 24. **The test client is `hemo.testing.*`** because `hemo.delete` removes a row.
+25. **`/ready` waits for the database once, then stops asking.** A release with a bad `DATABASE_URL` never gets traffic. After that, a database outage gives 503s from the routes that need it, but doesn't take every server out of rotation.
+
+Accepted on 2026-12-31:
+
+26. **Infrastructure:** your own server before DigitalOcean, Ansible, TOML. See [docs/INFRASTRUCTURE.md](docs/INFRASTRUCTURE.md).
+27. **Observability is built in,** not an add-on: errors, metrics, dashboard and profiling. See [docs/OBSERVABILITY.md](docs/OBSERVABILITY.md).

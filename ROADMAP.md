@@ -1,19 +1,21 @@
 # Roadmap
 
-Phases 1 and 2 are built and passed their exit tests on macOS arm64. There is no CI yet. A phase is finished when its exit test passes. No dates: Blood's rate of change makes them guesses.
+Phases 1 and 2 are built and passed their exit tests on macOS arm64. The tests also pass on Ubuntu 24.04 arm64. A phase is finished when its exit test passes. No dates: Blood's rate of change makes them guesses.
 
 | Phase | Scope | Exit test |
 |---|---|---|
 | **1. MVP** | Boot, typed config, worker-backed server, graceful shutdown, `hemo.Error`, request ID, logging, security headers, body limits, health and readiness, test client; `hemo new`, `server`, `routes`, `generate controller` | A generated app passes its tests, serves requests, and survives SIGTERM without losing one |
 | **2. Data** | Pool wiring, query builder, reversible migrations, preloads, validation, pagination, optimistic locking; `hemo db *`, `generate model/migration/scaffold` | Generated scaffold does CRUD on real Postgres |
 | **3. Identity** | Sessions, CSRF, passwords, tokens, reset and verification, throttling, policies | Tests for fixation, CSRF, timing and brute force |
+| **Observability** (O1 to O5) | Built-in error tracking, metrics, dashboard, export to Grafana and Sentry, profiling: [design](docs/OBSERVABILITY.md) | One per step, in the design |
+| **Deployment** (I1 to I6) | Your own server first, then DigitalOcean: [design](docs/INFRASTRUCTURE.md) | One per step, in the design |
 | **4. Validation app** | Project management API: users, projects, tasks | Built using only public APIs; every rough edge is filed |
 | **5. Background** | Jobs, schedules, dead letters, SMTP mailer, cache | Killing a worker mid-job loses nothing |
-| **6. Files and operations** | Uploads, S3, metrics, OpenTelemetry, compression | Load, soak and trap-recovery tests |
+| **6. Files and operations** | Uploads, S3, compression | Load, soak and trap-recovery tests |
 
 The example app comes before jobs and mail, so real use can correct the core API while it is still cheap to change.
 
-Infrastructure and deployment are a separate, unapproved proposal: [docs/INFRASTRUCTURE.md](docs/INFRASTRUCTURE.md).
+The order is Identity, then observability steps O1 to O3, then deployment, then the rest. Observability comes before deployment so that the first deployed app can already be watched, and after Identity because its dashboard needs a login in production.
 
 ## Capability status
 
@@ -25,6 +27,7 @@ Infrastructure and deployment are a separate, unapproved proposal: [docs/INFRAST
 | `hemo.Error` to HTTP status | Tested |
 | Request ID, security headers, request log | Tested, checked live |
 | `/up` and `/ready` | Tested, checked live under full load |
+| `/ready` waits for the database | Tested; good, missing and unreachable databases checked live |
 | Refusing event-loop routes at boot | Tested |
 | In-memory test client | Tested |
 | `hemo new`, `hemo generate controller` | Tested; output compiled and run by hand |
@@ -38,9 +41,10 @@ Infrastructure and deployment are a separate, unapproved proposal: [docs/INFRAST
 | `hemo generate model`, `migration`, `scaffold` | Tested; output compiled and run by hand |
 | `hemo db create`, `drop`, `migrate`, `rollback`, `status` | Checked live only |
 | Statement timeout, Postgres stopping and returning | Checked live only |
-| TLS or password logins to Postgres | Not tried |
-| Linux | Not tried |
-| Phases 3 to 6 | Not started |
+| Password logins to Postgres | Tested on Linux with Postgres 16 |
+| TLS to Postgres | Not tried |
+| Ubuntu 24.04 arm64 | Tests pass; generated app built and served |
+| Observability, deployment, Phases 3 to 6 | Not started |
 
 ## Phase 1 results
 

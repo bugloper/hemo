@@ -1,0 +1,40 @@
+#!/bin/sh
+# Generates an app outside this checkout, tests it, serves a release build and stops it.
+# Needs bin/hemo, and TEST_DATABASE_URL for a server where it may create and drop databases.
+set -eu
+hemo="$(cd "$(dirname "$0")/.." && pwd)/bin/hemo"
+work=$(mktemp -d)
+server=
+# PORT keeps clear of an app already running on 3000.
+export PORT=3210 DATABASE_URL="${TEST_DATABASE_URL%/*}/hemo_smoke_development?sslmode=disable"
+export TEST_DATABASE_URL="${TEST_DATABASE_URL%/*}/hemo_smoke_test?sslmode=disable"
+app="$work/smoke"
+cleanup() {
+    if [ -n "$server" ]; then kill "$server" 2>/dev/null || true; fi
+    if [ -d "$app" ]; then (cd "$app" && "$hemo" db drop) || true; fi
+    rm -rf "$work"
+}
+trap cleanup EXIT
+
+"$hemo" new "$app"
+cd "$app"
+blood pkg lock
+"$hemo" generate scaffold Post title:str body:str?
+blood check --all-errors
+"$hemo" db create
+"$hemo" db migrate
+"$hemo" test
+blood build --release -o bin/smoke
+
+./bin/smoke &
+server=$!
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+    if curl -fs "http://127.0.0.1:$PORT/ready" >/dev/null; then break; fi
+    sleep 1
+done
+curl -fsS "http://127.0.0.1:$PORT/ready"; echo
+curl -fsS -H 'content-type: application/json' -d '{"title":"Hi","body":null}' "http://127.0.0.1:$PORT/posts"; echo
+kill -TERM "$server"
+wait "$server"
+server=
+echo "generated app: ok"

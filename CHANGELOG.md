@@ -12,4 +12,5 @@
 - `hemo.Validate` and `hemo.check`, with 422 responses that list each problem.
 - `hemo generate model`, `migration` and `scaffold`.
 - `hemo.TestDatabase`, a separate schema for each test.
+- `/ready` waits until the database has answered once.
 - `hemo new`, `generate controller`, `server`, `routes` and `test`.
