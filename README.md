@@ -113,6 +113,20 @@ hemo.authorize(post.author_id == id)?          // or 403
 - **Other sites** can't make a browser change anything: hemo refuses such requests with 403. This covers every route, not just accounts, so a browser app on another domain can't call the API.
 - **Signing up** with a taken address answers 409, which reveals that it has an account.
 
+## Watching your app
+
+Open `/hemo` on a running app. There is nothing to install or configure.
+
+- **Routes:** traffic, failures, average and slowest times, and how much of that is queries.
+- **Requests:** each statement with its time, and the request's log lines. A statement that runs five times or more is pointed out.
+- **Issues:** failures grouped by cause. One you resolve reopens if it happens again. A process that dies is reported about 30 seconds after another one is running.
+
+`/metrics` has the same totals for Prometheus and Grafana.
+
+In development both are open on this machine only. In production they are closed until you set `HEMO_OBSERVE_TOKEN`. Then use it as the password at `/hemo` (any user name), or send `Authorization: Bearer TOKEN` to `/metrics`.
+
+Recorded: route patterns, statuses, times, SQL with placeholders, and log lines, so don't log secrets. Never recorded: paths, query values, bodies, cookies or other headers. Every failed or slow (0.5 s) request is kept for 7 days, with a sample of the rest; totals count every request.
+
 ## Tests
 
 ```blood
@@ -145,6 +159,7 @@ Read from the environment, then `.env`, then these defaults:
 | `HEMO_WORKERS` | `8` | Threads running controllers. `0` lets hemo choose |
 | `HEMO_MAX_IN_FLIGHT` | `256` | Requests running or queued before hemo answers 503 |
 | `HEMO_MAX_BODY` | `1048576` | Largest request body, in bytes |
+| `HEMO_OBSERVE_TOKEN` | none | Password for `/hemo` and `/metrics` |
 | `HEMO_DRAIN_MS` | `10000` | How long open requests get at shutdown |
 
 ## Running a build

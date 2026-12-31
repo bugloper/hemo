@@ -1,6 +1,6 @@
 # Observability: design
 
-Status: **required, not built.** Error tracking, metrics, traces, dashboards and profiling ship with hemo and are on from the first run. No account or extra server is needed.
+Status: **recording, metrics, issues and the dashboard are built** (O1 to O3, except where noted). Export and profiling (O4, O5) are not. No account or extra server is needed.
 
 **[D]** marks what documentation says. Everything else is design until a test proves it.
 
@@ -24,7 +24,7 @@ request -> hemo records route, status, time, queries, error
         bounded queue in memory  --full--> drop, and count what was dropped
               |
               +--> /metrics
-              +--> Postgres, schema hemo_observe, in batches  --> /hemo dashboard
+              +--> Postgres, tables hemo_*, in batches    --> /hemo dashboard
               +--> OTLP to a collector on this machine        --> Grafana, Sentry, others
 ```
 
@@ -38,25 +38,25 @@ request -> hemo records route, status, time, queries, error
 
 Recorded: route, status, timing, SQL text with placeholders, error type and message, request ID. **Never recorded:** query parameters, bodies, cookies, authorisation headers, query strings.
 
-`/hemo` and `/metrics` are open in development only on this machine. In production they are off until you set who may see them, which needs Phase 3's login.
+`/hemo` and `/metrics` are open in development only on this machine. In production they are off until `HEMO_OBSERVE_TOKEN` is set. It is a separate password, not an app account, so it works in apps that have no accounts.
 
 ## Limits to design around
 
-- **A crash ends the process,** so it can't record itself. The supervisor keeps the last output, and the next start files it as an error. How much detail Blood's crash output gives must be tested.
+- **A crash ends the process,** so it can't record itself. The supervisor keeps the last output, and the next start files it as an error. Blood's output names the file and line. hemo files an issue saying that a process died; it can't yet attach that output, or say which request was running.
 - **Blood's TLS is unaudited,** so telemetry goes unencrypted to a collector on the same machine, and the collector sends it on over its own TLS.
 - **Sentry** accepts traces and logs over OTLP but not metrics, and calls its traces endpoint "in development" **[D]**. Grouped Sentry *issues* may need its own protocol; to be tested.
 - **Grafana's all-in-one image** (`grafana/otel-lgtm`) is for development and testing, not production **[D]**. `hemo observe` uses it only locally.
 - **Continuous production profiling** has no Blood support that I found. `blood profile` works on a developer's machine **[D]**. Linux `perf` or Grafana Pyroscope may cover production; to be tested.
 
-Blood already has the parts: `metrics` (Prometheus format), `otel`, and `otel.http` (OTLP export with a bounded queue) **[D]**.
+Export will use Blood's `otel` and `otel.http` packages **[D]**. The recorder writes Prometheus text itself, because it needs the same totals for the dashboard.
 
 ## Order
 
 | Step | Scope | Exit test |
 |---|---|---|
-| **O1. Record** | Route and query timings, `/metrics`, bounded queue | Cost under load is measured and published; stopping storage affects no request |
-| **O2. Errors** | Grouping, releases, resolve and reopen, crash capture | The same bug from two routes is one issue; a crash appears after restart |
-| **O3. Dashboard** | `/hemo`: overview, route, request, errors | Find a planted slow query and N+1 using only the dashboard |
+| **O1. Record** | Route and query timings, `/metrics`, bounded queue | **Passed.** Cost is in the [roadmap](../ROADMAP.md#observability-results); stopping storage affects no request |
+| **O2. Errors** | Grouping, resolve and reopen, crash capture. *Missing: which release an issue started in; it comes with deployment* | **Passed.** The same bug from two routes is one issue; a crash appears after restart |
+| **O3. Dashboard** | `/hemo`: overview, route, request, errors | **Passed.** A planted slow query and N+1 were found using only the dashboard |
 | **O4. Export** | OTLP, `hemo observe`, Grafana dashboards and alerts, Sentry | One request is found by its ID in Grafana and in Sentry |
 | **O5. Profile** | `hemo profile`, flame graphs, a production profiling trial | A planted hot function is named |
 

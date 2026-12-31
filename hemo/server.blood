@@ -49,9 +49,9 @@ fn await_database(reached: std.sync.Shared<std.sync.Atomic<bool>>) needs { Datab
 }
 
 /// The worker side.
-priv layer Worker(boot_id: u64, env: Env): http.WorkerHandler needs { App, std.Log, std.sys.Clock } {
+priv layer Worker(boot_id: u64, env: Env): http.WorkerHandler needs { App, Database, Console, Recorder, std.Log, std.sys.Clock } {
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
-        .Reply(answer(boot_id, env, meta, mut req))
+        .Reply(if is_console(meta.route_id) { console(meta.route_id, req) } else { answer(boot_id, env, meta, mut req) })
     }
 }
 
@@ -61,7 +61,7 @@ priv fn random_u64() -> u64 needs { std.sys.Random } fails { std.os.Errno } {
 
 /// Serves the application until SIGINT or SIGTERM, then lets open requests finish.
 pub fn serve(settings: Settings)
-    needs { App, Database, std.Log, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random }
+    needs { App, Database, Recorder, std.Log, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random }
     fails { BootError, http.RouteConflict, http.WorkerLimitExceeded, std.sys.IoError, std.os.Errno }
 {
     check_routes()?
@@ -86,26 +86,31 @@ pub fn serve(settings: Settings)
     defer workers.release()
     let reached = std.sync.Shared.new_atomic<bool>(settings.database_url.expose().is_empty())
     defer std.sync.Shared.release_atomic<bool>(move reached)
-    provide { http.SseHub.None } {
+    let boot = std.text.fmt_hex_u64(boot_id, 16)
+    let has_database = !settings.database_url.expose().is_empty()
+    provide { http.SseHub.None, Console.Of(settings) } {
         scope {
             let pool = fork { provide { Worker(boot_id, settings.env) } { workers.run() } }
             defer std.tasks.Task.join_ok(move pool)
             defer workers.close()
             let probe = fork { if !reached.with(|a| a.load(.Acquire)) { await_database(reached) } }
             defer std.tasks.Task.cancel(move probe)
+            let saver = fork { if has_database { keep_saving(boot) } }
+            defer std.tasks.Task.cancel(move saver)
             std.Log.info("listening", [.Str("host", settings.host), .Uint("port", handle.port().to_u64()), .Uint("workers", settings.workers)])
             provide { http.WorkerLane.FromPool(workers), Readiness.Server(handle, reached), Boot.Of(settings.env, boot_id), Edge, http.Ticker.None, http.PipeLane.None } {
                 server.run_on_signals(signals)?
             }
         }
     }
+    if has_database { try { with_timeout(std.time.seconds(2)) { save_last(boot) } } catch { std.tasks.Timeout { .. } => () } }
     std.Log.info("stopped")
 }
 
 /// The body of an application's `main`. With no arguments it serves; `routes` prints the route
 /// table and `db ...` manages the database. Returns the exit code.
 pub fn main(settings: Settings, contract: http.ApiContract, migrations: [Migration]) -> u8
-    needs { App, Database, std.Log, std.tasks.Tasks, std.sys.Env, std.sys.Stdio, std.sys.Signals, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, crypto.Crypto, tls.Tls }
+    needs { App, Database, Recorder, std.Log, std.tasks.Tasks, std.sys.Env, std.sys.Stdio, std.sys.Signals, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, crypto.Crypto, tls.Tls }
 {
     let args = std.os.args()
     if args.len() == 1 && args[0] == "routes" { return print_routes(contract) }

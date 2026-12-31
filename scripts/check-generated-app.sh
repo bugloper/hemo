@@ -37,6 +37,9 @@ curl -fsS "http://127.0.0.1:$PORT/ready"; echo
 curl -fsS -H 'content-type: application/json' -d '{"title":"Hi","body":null}' "http://127.0.0.1:$PORT/posts"; echo
 curl -fsS -o /dev/null -c cookies -H 'content-type: application/json' -d '{"email":"a@example.com","password":"a long password"}' "http://127.0.0.1:$PORT/account"
 curl -fsS -b cookies "http://127.0.0.1:$PORT/account"; echo
+sleep 3
+curl -fsS "http://127.0.0.1:$PORT/hemo" | grep -q "POST /account"
+curl -fsS "http://127.0.0.1:$PORT/metrics" | grep -q '^hemo_queries_total{method="POST",route="/posts"} 1$'
 kill -TERM "$server"
 wait "$server"
 server=

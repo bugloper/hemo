@@ -86,7 +86,7 @@ test "every response has security headers, and an app can override them" {
 }
 
 test "HSTS is sent in production only" {
-    provide { DemoApp, std.Log.Null, std.sys.Clock.Fixed, Readiness.Always, Boot.Of(.Production, 1), Edge } {
+    provide { DemoApp, Recorder.None, Console.Closed, std.Log.Null, std.sys.Clock.Fixed, Readiness.Always, Boot.Of(.Production, 1), Edge } {
         assert http.call_exchange(http.TestReq.get("/up")).has_header("Strict-Transport-Security")
     }
 }
@@ -94,7 +94,7 @@ test "HSTS is sent in production only" {
 layer NotReady: Readiness { fn ready() -> bool { false } }
 
 test "readiness can fail while the process is still up" {
-    provide { DemoApp, std.Log.Null, std.sys.Clock.Fixed, NotReady, Boot.Test, Edge } {
+    provide { DemoApp, Recorder.None, Console.Closed, std.Log.Null, std.sys.Clock.Fixed, NotReady, Boot.Test, Edge } {
         assert http.call_exchange(http.TestReq.get("/up")).status == 200
         assert http.call_exchange(http.TestReq.get("/ready")).status == 503
     }
@@ -103,7 +103,7 @@ test "readiness can fail while the process is still up" {
 test "request logs leave out the query string" {
     let ring = log.Ring.Buffer.new(8)
     defer ring.close()
-    provide { DemoApp, std.sys.Clock.Fixed, std.Log.Null, log.Ring(ring), Readiness.Always, Boot.Test, Edge } {
+    provide { DemoApp, Recorder.None, Console.Closed, std.sys.Clock.Fixed, std.Log.Null, log.Ring(ring), Readiness.Always, Boot.Test, Edge } {
         assert http.call_exchange(http.TestReq.get("/hello/ada?token=secret")).status == 200
     }
     let records = ring.snapshot()
@@ -118,7 +118,7 @@ test "request logs leave out the query string" {
 test "a request the server refuses is still logged" {
     let ring = log.Ring.Buffer.new(8)
     defer ring.close()
-    provide { DemoApp, std.sys.Clock.Fixed, std.Log.Null, log.Ring(ring), NotReady, Boot.Test, Edge } {
+    provide { DemoApp, Recorder.None, Console.Closed, std.sys.Clock.Fixed, std.Log.Null, log.Ring(ring), NotReady, Boot.Test, Edge } {
         assert http.call_exchange(http.TestReq.get("/ready")).status == 503
         assert http.call_exchange(http.TestReq.get("/fail/other")).status == 500
     }

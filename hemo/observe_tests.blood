@@ -1,0 +1,111 @@
+namespace hemo
+
+fn failed(id: str, route: str, message: str) -> RequestRecord {
+    RequestRecord {
+        id: id.clone(), method: "GET", route: route.clone(), status: 500, us: 900, db_us: 100, query_count: 1,
+        queries: [QueryRecord { sql: "SELECT * FROM posts WHERE id = $$1", us: 100, failed: true }],
+        logs: [LogRecord { level: "info", text: "before" }, LogRecord { level: "error", text: message.clone() }],
+    }
+}
+
+fn only(r: RequestRecord) -> Recorded { Recorded { requests: [r.clone()], routes: [] } }
+
+fn text_of(r: http.Response) -> str { std.bytes.to_str(r.body.as_bytes()) ?? "" }
+
+@derive(sql.Row, Eq, Show)
+struct Counted { count: i64, reopened: i64, open: bool }
+
+fn issues() -> Vec<Counted> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT count, reopened, resolved_at IS NULL AS open FROM hemo_issues ORDER BY first_seen".query_as<Counted>()?
+}
+
+test "issues: one bug is one issue, whichever route or row it came from, and it reopens" {
+    provide { TestPlatform } {
+        let url = test_url()?
+        provide { TestDatabase(url, []), Db } {
+            install_observe()?
+            install_observe()?
+            save(only(failed("a", "/posts/{id}", "bad value \"17\" at 5")), "boot")?
+            save(only(failed("b", "/drafts/{id}", "bad value \"x y\" at 123")), "boot")?
+            assert issues()? == [Counted { count: 2, reopened: 0, open: true }]
+            save(only(failed("c", "/posts/{id}", "something else")), "boot")?
+            assert issues()?.len() == 2
+
+            let id = fingerprint(failed("a", "/posts/{id}", "bad value \"17\" at 5"))
+            assert resolve(id)?.status == 303
+            assert issues()?[0] == Counted { count: 2, reopened: 0, open: false }
+            save(only(failed("d", "/posts/{id}", "bad value \"9\" at 1")), "boot")?
+            assert issues()?[0] == Counted { count: 3, reopened: 1, open: true }
+        }
+    }
+}
+
+test "observe: saving twice adds up, and a process that vanished becomes an issue" {
+    provide { TestPlatform } {
+        let url = test_url()?
+        provide { TestDatabase(url, []), Db } {
+            install_observe()?
+            let totals = RouteTotals { method: "GET", route: "/", count: 3, errors: 1, us: 30, max_us: 20, db_us: 6, queries: 9, buckets: [0; 10] }
+            for _ in 0..2 { save(Recorded { requests: [], routes: [totals.clone()] }, "me")? }
+            assert sql"SELECT sum(count)::bigint FROM hemo_route_minutes".scalar<i64>()? == 6
+            save_crashes()?
+            assert issues()?.is_empty()
+            let _ = sql"UPDATE hemo_processes SET seen_at = now() - interval '31 seconds'".exec()?
+            save_crashes()?
+            save_crashes()?
+            assert issues()?.len() == 1
+        }
+    }
+}
+
+test "dashboard: shows a repeated query, a failure and its request, and escapes what it shows" {
+    provide { TestPlatform } {
+        let url = test_url()?
+        provide { TestDatabase(url, []), Db } {
+            install_observe()?
+            let r = failed("req-1", "/posts/{id}", "<script>alert(1)</script>")
+            r.queries = [QueryRecord { sql: "SELECT name FROM authors WHERE id = $$1", us: 40, failed: false } for _ in 0..6]
+            save(Recorded { requests: [r.clone()], routes: [RouteTotals { method: "GET", route: "/posts/{id}", count: 1, errors: 1, us: 900, max_us: 900, db_us: 240, queries: 6, buckets: [0; 10] }] }, "boot")?
+
+            let overview = text_of(overview_page()?)
+            assert overview.contains("/hemo/requests/req-1") && overview.contains("&lt;script&gt;") && !overview.contains("<script>")
+            let request = text_of(request_page("req-1")?)
+            assert request.contains("ran 6 times") && !request.contains("<script>")
+            assert text_of(issue_page(fingerprint(r))?).contains("Mark as resolved")
+            assert text_of(route_page("GET", "/posts/{id}")?).contains("req-1")
+            assert (try request_page("nope")) is .Err(.NotFound)
+        }
+    }
+}
+
+layer Metered: Recorder {
+    fn begin() {}
+    fn query(_sql_text: str, _us: u64, _failed: bool) {}
+    fn note(_level: str, _text: str) {}
+    fn finish(_id: str, _method: str, _route: str, _status: u16, _us: u64) {}
+    fn refused() {}
+    fn take() -> Recorded { Recorded { requests: [], routes: [] } }
+    fn metrics() -> str { "numbers" }
+}
+
+fn guarded() -> Settings { Settings { env: .Production, observe_token: std.Redacted.new("s3cret:x") } }
+
+test "console: open only on this machine in development, and by token anywhere" {
+    let cases: Vec<(Settings, str, u16)> = [
+        (Settings {}, "", 200),
+        (Settings { host: "0.0.0.0" }, "", 404),
+        (Settings { env: .Production }, "", 404),
+        (guarded(), "", 401),
+        (guarded(), "Bearer wrong", 401),
+        (guarded(), "Bearer s3cret:x", 200),
+        (guarded(), "Basic YW55b25lOnMzY3JldDp4", 200),
+        (guarded(), "Basic !!", 401),
+    ]
+    for c in cases {
+        provide { DemoApp, Testing } {
+            provide { Metered, Console.Of(c.0), Edge } {
+                assert hemo.testing.call(http.TestReq.get("/metrics").header("Authorization", c.1)).status == c.2
+            }
+        }
+    }
+}

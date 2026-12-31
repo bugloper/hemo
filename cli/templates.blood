@@ -154,6 +154,8 @@ DATABASE_URL=postgres://postgres@127.0.0.1:5432/NAME_development?sslmode=disable
 TEST_DATABASE_URL=postgres://postgres@127.0.0.1:5432/NAME_test?sslmode=disable
 HEMO_DB_POOL=8
 HEMO_DB_TIMEOUT_MS=5000
+# Password for /hemo and /metrics. They are closed in production without one.
+# HEMO_OBSERVE_TOKEN=
 "#
 
 priv const GITIGNORE: str = ".blood/\n.env\n/bin/\n"

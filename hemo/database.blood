@@ -49,6 +49,12 @@ priv fn noted(pool: sql.pg.Pool, e: sql.Error) -> sql.Error needs { std.Log } {
     e
 }
 
+/// Records how long a statement took, and logs it if it failed. Waiting for a free connection counts too.
+priv fn timed<T>(pool: sql.pg.Pool, text: str, started: u64, move out: Result<T, sql.Error>) -> T needs { Recorder, std.Log, std.sys.Clock } fails { sql.Error } {
+    Recorder.query(text, std.sys.Clock.now().wrapping_sub(started) / 1000, out is .Err(_))
+    match move out { .Ok(v) => v, .Err(e) => fail noted(pool, e) }
+}
+
 /// The pool behind `Database.Live`. Bad settings leave it closed; `hemo.main` reports them.
 priv fn open_live(settings: Settings) -> Option<sql.pg.Pool> {
     let pool = open_pool(settings.database_url.expose(), "-c statement_timeout=${settings.db_timeout_ms}", settings.db_pool) catch { _ => return .None }
@@ -60,12 +66,12 @@ priv fn close_live(move pool: Option<sql.pg.Pool>) needs { std.sys.Net, std.sys.
 }
 
 /// Connects to `DATABASE_URL`. Logs every query Postgres fails, except not-found and conflicts.
-pub layer Database.Live(settings: Settings): Database needs { std.Log, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, crypto.Crypto, tls.Tls } {
+pub layer Database.Live(settings: Settings): Database needs { Recorder, std.Log, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, crypto.Crypto, tls.Tls } {
     let pool: Option<sql.pg.Pool> = open_live(settings)
     defer close_live(move pool)
 
-    fn run(tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val], stmt_id: u64) -> sql.BatchOut fails { sql.Error } { match pool { .Some(p) => provide { sql.pg.Pooled(p) } { sql.Db.run(tx, kind, s, params, stmt_id) catch { e => fail noted(p, e) } }, .None => fail sql.Error.Connection } }
-    fn run_batch(tx: sql.TxScope, ops: [sql.BatchOp]) -> Vec<sql.BatchOut> fails { sql.Error } { match pool { .Some(p) => provide { sql.pg.Pooled(p) } { sql.Db.run_batch(tx, ops) catch { e => fail noted(p, e) } }, .None => fail sql.Error.Connection } }
+    fn run(tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val], stmt_id: u64) -> sql.BatchOut fails { sql.Error } { match pool { .Some(p) => provide { sql.pg.Pooled(p) } { let started = std.sys.Clock.now(); timed(p, s, started, try sql.Db.run(tx, kind, s, params, stmt_id))? }, .None => fail sql.Error.Connection } }
+    fn run_batch(tx: sql.TxScope, ops: [sql.BatchOp]) -> Vec<sql.BatchOut> fails { sql.Error } { match pool { .Some(p) => provide { sql.pg.Pooled(p) } { let started = std.sys.Clock.now(); timed(p, "(${ops.len()} statements together)", started, try sql.Db.run_batch(tx, ops))? }, .None => fail sql.Error.Connection } }
     fn exec_script(s: str) fails { sql.Error } { match pool { .Some(p) => provide { sql.pg.Pooled(p) } { sql.Db.exec_script(s) catch { e => fail noted(p, e) } }, .None => fail sql.Error.Connection } }
     fn begin(mode: sql.TxMode) -> u64 fails { sql.Error } { match pool { .Some(p) => provide { sql.pg.Pooled(p) } { sql.Db.begin(mode) catch { e => fail noted(p, e) } }, .None => fail sql.Error.Connection } }
     fn commit(tx_id: u64) fails { sql.Error } { match pool { .Some(p) => provide { sql.pg.Pooled(p) } { sql.Db.commit(tx_id) catch { e => fail noted(p, e) } }, .None => fail sql.Error.Connection } }

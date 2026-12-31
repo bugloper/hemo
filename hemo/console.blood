@@ -1,0 +1,236 @@
+/// The dashboard at `/hemo`, and who may see it.
+namespace hemo
+
+/// Decides whether a request may see the dashboard and metrics.
+pub shareable service Console {
+    /// The refusal, or `.None` to let it through.
+    fn admit(req: http.Request) -> Option<http.Response>
+}
+
+pub layer Console.Closed: Console {
+    fn admit(_req: http.Request) -> Option<http.Response> { .Some(http.Response.status_problem(404)) }
+}
+
+priv fn observe_digest(s: Settings) -> str { token_digest(s.observe_token.expose()) }
+priv fn has_observe_token(s: Settings) -> bool { !s.observe_token.expose().is_empty() }
+priv fn is_local(s: Settings) -> bool { !(s.env is .Production) && s.host.starts_with("127.") }
+
+pub layer Console.Of(settings: Settings): Console {
+    let digest: str = observe_digest(settings)
+    let has_token: bool = has_observe_token(settings)
+    let open: bool = is_local(settings)
+
+    fn admit(req: http.Request) -> Option<http.Response> {
+        if has_token {
+            let given = given_token(req.header("Authorization") ?? "")
+            if std.crypto.ct_eq(std.bytes.of_str(token_digest(given)), std.bytes.of_str(digest)) { return .None }
+            return .Some(http.Response.status_problem(401).with_header("WWW-Authenticate", "Basic realm=\"hemo\", charset=\"UTF-8\""))
+        }
+        if open { .None } else { .Some(http.Response.status_problem(404)) }
+    }
+}
+
+/// The token in `Bearer TOKEN`, or the password in a browser's `Basic` login; any user name works.
+priv fn given_token(header: str) -> str {
+    if header.starts_with("Bearer ") { return header["Bearer ".len()..header.len()].trim() }
+    if !header.starts_with("Basic ") { return "" }
+    let raw = std.enc.base64_decode_vec(std.bytes.of_str(header["Basic ".len()..header.len()].trim()), .Standard) catch { _ => return "" }
+    let pair = std.bytes.to_str(raw) ?? ""
+    let colon = pair.find(":") catch { _ => return "" }
+    pair[colon + 1..pair.len()].clone()
+}
+
+priv fn metrics_response() -> http.Response needs { Recorder } {
+    http.Response.text(200, Recorder.metrics()).with_content_type("text/plain; version=0.0.4; charset=utf-8")
+}
+
+priv const OVERVIEW_ID: u32 = 4_000_000_010
+priv const ROUTE_ID: u32 = 4_000_000_011
+priv const REQUEST_ID: u32 = 4_000_000_012
+priv const ISSUE_ID: u32 = 4_000_000_013
+priv const RESOLVE_ID: u32 = 4_000_000_014
+priv const STYLE_ID: u32 = 4_000_000_015
+
+priv fn is_console(id: u32) -> bool { id >= OVERVIEW_ID && id <= STYLE_ID }
+
+priv fn console_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    b.add_with_plan(.Get, "/hemo", OVERVIEW_ID, .Worker {})?
+    b.add_with_plan(.Get, "/hemo/route", ROUTE_ID, .Worker {})?
+    b.add_with_plan(.Get, "/hemo/requests/{id}", REQUEST_ID, .Worker {})?
+    b.add_with_plan(.Get, "/hemo/issues/{id}", ISSUE_ID, .Worker {})?
+    b.add_with_plan(.Post, "/hemo/issues/{id}/resolve", RESOLVE_ID, .Worker {})?
+    b.add_with_plan(.Get, "/hemo/style.css", STYLE_ID, .Worker {})?
+}
+
+priv fn console(route: u32, req: http.Request) -> http.Response needs { Database, Console } {
+    if Console.admit(req) is .Some(refusal) { return refusal }
+    if route == RESOLVE_ID && is_cross_site(req) { return http.Response.status_problem(403) }
+    let id = req.param(0) ?? ""
+    provide { Db } {
+        let page = try {
+            match route {
+                ROUTE_ID => {
+                    let query = http.Form.parse(std.bytes.to_str(req.query()) ?? "")
+                    route_page(http.Form.get_cloned(query, "method") ?? "", http.Form.get_cloned(query, "route") ?? "")?
+                }
+                REQUEST_ID => request_page(id)?
+                ISSUE_ID => issue_page(id)?
+                RESOLVE_ID => resolve(id)?
+                STYLE_ID => http.Response.text(200, STYLE.clone()).with_content_type("text/css; charset=utf-8")
+                _ => overview_page()?
+            }
+        } catch {
+            sql.Error.NotFound => http.Response.status_problem(404)
+            _ => layout("Not available", html"<p>hemo can't read its records. The log says why. If this app is new, run <code>hemo db migrate</code>.</p>", 503)
+        }
+        page.with_header("Cache-Control", "no-store")
+    }
+}
+
+priv fn layout(title: str, body: html.Html, status: u16 = 200) -> http.Response {
+    http.Response.html(status, html"""
+        <!DOCTYPE html>
+        <html lang="en">
+        <head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>$title - hemo</title><link rel="stylesheet" href="/hemo/style.css"></head>
+        <body><header><a href="/hemo">hemo</a></header><main><h1>$title</h1>$body</main></body>
+        </html>
+        """)
+}
+
+priv const STYLE: str = """
+    :root { color-scheme: light dark; --line: light-dark(#ddd, #3a3a3a); --quiet: light-dark(#666, #a0a0a0); --bad: light-dark(#b3261e, #ff8a80); }
+    body { font: 15px/1.5 system-ui, sans-serif; margin: 0; }
+    header { padding: 12px 24px; border-bottom: 1px solid var(--line); font-weight: 700; }
+    header a { color: inherit; text-decoration: none; }
+    main { max-width: 1100px; margin: 0 auto; padding: 8px 24px 48px; }
+    h1 { font-size: 22px; overflow-wrap: anywhere; } h2 { font-size: 16px; margin-top: 32px; }
+    .scroll { overflow-x: auto; }
+    table { border-collapse: collapse; width: 100%; }
+    th, td { text-align: left; padding: 6px 12px 6px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+    th { color: var(--quiet); font-weight: 500; } .n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    code { font: 13px/1.5 ui-monospace, monospace; overflow-wrap: anywhere; }
+    .quiet { color: var(--quiet); } .bad { color: var(--bad); font-weight: 600; }
+    button { font: inherit; padding: 6px 14px; }
+    """
+
+/// Microseconds as milliseconds with one decimal.
+priv fn ms(us: i64) -> str { "${us / 1_000}.${us % 1_000 / 100} ms" }
+
+priv fn failing(n: i64) -> str { if n > 0 { "n bad" } else { "n" } }
+
+@derive(sql.Row)
+priv struct RouteRow { priv method: str, priv route: str, priv count: i64, priv errors: i64, priv mean_us: i64, priv max_us: i64, priv db_us: i64, priv queries: i64 }
+
+@derive(sql.Row)
+priv struct IssueRow { priv fingerprint: str, priv title: str, priv route: str, priv count: i64, priv first_seen: str, priv last_seen: str, priv last_request: str, priv resolved: bool, priv reopened: i64 }
+
+@derive(sql.Row)
+priv struct RequestRow { priv id: str, priv at: str, priv method: str, priv route: str, priv status: i64, priv us: i64, priv db_us: i64, priv query_count: i64, priv queries: str, priv logs: str }
+
+priv fn route_link(method: str, route: str) -> html.Url {
+    (html.Url.parse("/hemo/route") ?? html.Url.invalid()).with_query([("method", method.clone()), ("route", route.clone())])
+}
+
+priv fn request_table(rows: [RequestRow]) -> html.Html {
+    if rows.is_empty() { return html"<p class=\"quiet\">None recorded.</p>" }
+    let lines = [html"""
+        <tr><td><a href="/hemo/requests/${r.id}">${r.at}</a></td><td><code>${r.method} ${r.route}</code></td><td class="${failing(if r.status >= 500 { 1 } else { 0 })}">${r.status}</td><td class="n">${ms(r.us)}</td><td class="n">${ms(r.db_us)}</td><td class="n">${r.query_count}</td></tr>
+        """ for r in rows]
+    html"""
+        <div class="scroll"><table><tr><th>Time (UTC)</th><th>Route</th><th class="n">Status</th><th class="n">Total</th><th class="n">In queries</th><th class="n">Queries</th></tr>$lines</table></div>
+        """
+}
+
+priv fn overview_page() -> http.Response needs { sql.Db } fails { sql.Error } {
+    let issues = sql"""
+        SELECT fingerprint, title, route, count, to_char(first_seen AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') AS first_seen, to_char(last_seen AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') AS last_seen,
+            last_request, resolved_at IS NOT NULL AS resolved, reopened
+        FROM hemo_issues WHERE resolved_at IS NULL ORDER BY hemo_issues.last_seen DESC LIMIT 20
+        """.query_as<IssueRow>()?
+    let routes = sql"""
+        SELECT method, route, sum(count)::bigint AS count, sum(errors)::bigint AS errors, (sum(us) / sum(count))::bigint AS mean_us, max(max_us)::bigint AS max_us,
+            (sum(db_us) / sum(count))::bigint AS db_us, (sum(queries) / sum(count))::bigint AS queries
+        FROM hemo_route_minutes WHERE minute > now() - interval '1 hour' GROUP BY method, route ORDER BY sum(us) DESC LIMIT 50
+        """.query_as<RouteRow>()?
+    let slow = requests(sql"at > now() - interval '1 hour'", sql"us DESC")?
+    let issue_part = if issues.is_empty() { html"<p class=\"quiet\">None open.</p>" } else {
+        let lines = [html"""
+            <tr><td><a href="/hemo/issues/${i.fingerprint}">${i.title}</a><br><code class="quiet">${i.route}</code></td><td class="n">${i.count}</td><td class="n">${i.last_seen}</td></tr>
+            """ for i in issues]
+        html"""
+            <div class="scroll"><table><tr><th>What happened</th><th class="n">Times</th><th class="n">Last seen (UTC)</th></tr>$lines</table></div>
+            """
+    }
+    let route_part = if routes.is_empty() { html"<p class=\"quiet\">No requests yet.</p>" } else {
+        let lines = [html"""
+            <tr><td><a href="${route_link(r.method, r.route)}"><code>${r.method} ${r.route}</code></a></td><td class="n">${r.count}</td><td class="${failing(r.errors)}">${r.errors}</td><td class="n">${ms(r.mean_us)}</td><td class="n">${ms(r.max_us)}</td><td class="n">${ms(r.db_us)}</td><td class="n">${r.queries}</td></tr>
+            """ for r in routes]
+        html"""
+            <div class="scroll"><table><tr><th>Route</th><th class="n">Requests</th><th class="n">Failed</th><th class="n">Average</th><th class="n">Slowest</th><th class="n">In queries</th><th class="n">Queries each</th></tr>$lines</table></div>
+            """
+    }
+    layout("Overview", html"<h2>Open issues</h2>$issue_part<h2>Routes in the last hour, by total time</h2>$route_part<h2>Slowest requests in the last hour</h2>${request_table(slow)}")
+}
+
+priv fn requests(filter: sql.Query, order: sql.Query) -> Vec<RequestRow> needs { sql.Db } fails { sql.Error } {
+    sql"""
+        SELECT id, to_char(at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS') AS at, method, route, status, us, db_us, query_count, queries::text AS queries, logs::text AS logs
+        FROM hemo_requests WHERE $filter ORDER BY $order LIMIT 20
+        """.query_as<RequestRow>()?
+}
+
+priv fn route_page(method: str, route: str) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let slow = requests(sql"method = $method AND route = $route", sql"us DESC")?
+    let recent = requests(sql"method = $method AND route = $route", sql"hemo_requests.at DESC")?
+    layout("$method $route", html"<h2>Slowest kept requests</h2>${request_table(slow)}<h2>Latest kept requests</h2>${request_table(recent)}<p class=\"quiet\">Every failed or slow request is kept, and a sample of the others.</p>")
+}
+
+priv fn request_page(id: str) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let rows = requests(sql"id = $id", sql"id")?
+    if rows.is_empty() { fail .NotFound }
+    let r = rows[0].clone()
+    let queries = std.json.decode<Vec<QueryRecord>>(r.queries) ?? []
+    let logs = std.json.decode<Vec<LogRecord>>(r.logs) ?? []
+    let times: Map<str, u64> = Map.new()
+    for q in queries { let _ = times.put(q.sql.clone(), (times.lookup(q.sql) ?? 0) + 1) }
+    let repeated: Vec<html.Html> = []
+    for q in times.keys() {
+        let n = times.lookup(q) ?? 0
+        if n >= 5 { repeated.push(html"<p class=\"bad\">The same statement ran $n times. Load these rows together, for example with <code>hemo.preload</code>.<br><code>$q</code></p>") }
+    }
+    let query_lines = [html"""
+        <tr><td><code>${q.sql}</code></td><td class="${failing(if q.failed { 1 } else { 0 })}">${if q.failed { "failed" } else { "" }}</td><td class="n">${ms(q.us.to_i64())}</td></tr>
+        """ for q in queries]
+    let log_lines = [html"<tr><td>${l.level}</td><td><code>${l.text}</code></td></tr>" for l in logs]
+    layout("${r.method} ${r.route}", html"""
+        <p>Answered <strong>${r.status}</strong> in <strong>${ms(r.us)}</strong> at ${r.at} UTC. Queries took ${ms(r.db_us)}; everything else took ${ms(r.us - r.db_us)}.</p>
+        <p class="quiet">Request <code>${r.id}</code></p>$repeated
+        <h2>Queries (${r.query_count})</h2><div class="scroll"><table>$query_lines</table></div>
+        <h2>Log</h2><div class="scroll"><table>$log_lines</table></div>
+        """)
+}
+
+priv fn issue_page(id: str) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let i = sql"""
+        SELECT fingerprint, title, route, count, to_char(first_seen AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') AS first_seen, to_char(last_seen AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') AS last_seen,
+            last_request, resolved_at IS NOT NULL AS resolved, reopened
+        FROM hemo_issues WHERE fingerprint = $id
+        """.query_one<IssueRow>()?
+    let action = if i.resolved { html"<p>Resolved. It reopens if it happens again.</p>" } else {
+        html"""
+            <form method="post" action="/hemo/issues/${i.fingerprint}/resolve"><button>Mark as resolved</button></form>
+            """
+    }
+    let request = if i.last_request.is_empty() { html"" } else { html"""
+        <p><a href="/hemo/requests/${i.last_request}">Latest request</a></p>
+        """ }
+    layout(i.title, html"""
+        <p>Happened <strong>${i.count}</strong> times, first at ${i.first_seen} and last at ${i.last_seen} UTC. Reopened ${i.reopened} times.</p>
+        <p>Last seen in <code>${i.route}</code></p>$request$action
+        """)
+}
+
+priv fn resolve(id: str) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE hemo_issues SET resolved_at = now() WHERE fingerprint = $id AND resolved_at IS NULL".exec()?
+    http.Response.status(303).with_header("Location", "/hemo")
+}

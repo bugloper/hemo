@@ -1,0 +1,183 @@
+/// Saving what the recorder holds, and grouping failures into issues.
+namespace hemo
+
+/// How long saved requests and totals are kept.
+priv const KEEP_DAYS: i64 = 7
+
+/// Creates or updates hemo's own tables. `db migrate` runs it, and running it again is harmless.
+pub fn install_observe() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("""
+        SELECT pg_advisory_xact_lock($MIGRATION_LOCK);
+        CREATE TABLE IF NOT EXISTS hemo_requests (
+            id TEXT PRIMARY KEY,
+            at TIMESTAMPTZ NOT NULL DEFAULT now(),
+            method TEXT NOT NULL,
+            route TEXT NOT NULL,
+            status BIGINT NOT NULL,
+            us BIGINT NOT NULL,
+            db_us BIGINT NOT NULL,
+            query_count BIGINT NOT NULL,
+            queries JSONB NOT NULL,
+            logs JSONB NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS hemo_requests_at ON hemo_requests (at);
+        CREATE INDEX IF NOT EXISTS hemo_requests_route ON hemo_requests (route, method, at);
+        CREATE TABLE IF NOT EXISTS hemo_route_minutes (
+            minute TIMESTAMPTZ NOT NULL,
+            method TEXT NOT NULL,
+            route TEXT NOT NULL,
+            count BIGINT NOT NULL,
+            errors BIGINT NOT NULL,
+            us BIGINT NOT NULL,
+            max_us BIGINT NOT NULL,
+            db_us BIGINT NOT NULL,
+            queries BIGINT NOT NULL,
+            PRIMARY KEY (minute, method, route)
+        );
+        CREATE TABLE IF NOT EXISTS hemo_issues (
+            fingerprint TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            route TEXT NOT NULL,
+            count BIGINT NOT NULL DEFAULT 1,
+            first_seen TIMESTAMPTZ NOT NULL DEFAULT now(),
+            last_seen TIMESTAMPTZ NOT NULL DEFAULT now(),
+            last_request TEXT NOT NULL,
+            resolved_at TIMESTAMPTZ,
+            reopened BIGINT NOT NULL DEFAULT 0
+        );
+        CREATE TABLE IF NOT EXISTS hemo_processes (
+            boot TEXT PRIMARY KEY,
+            started_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+            seen_at TIMESTAMPTZ NOT NULL DEFAULT now()
+        );
+        """)?
+}
+
+/// `text` without the parts that differ each time: digits and anything in double quotes.
+priv fn general(text: str) -> str {
+    let out: str = ""
+    let quoted = false
+    let digit = false
+    for c in text.chars() {
+        if c == '"' { quoted = !quoted }
+        if quoted && c != '"' { continue }
+        let is_digit = c >= '0' && c <= '9'
+        if is_digit && digit { continue }
+        digit = is_digit
+        if is_digit { out.push("#") } else { out.push_char(c) }
+    }
+    out
+}
+
+/// What went wrong in a failed request: the first error it logged, or just its status.
+priv fn title_of(r: RequestRecord) -> str {
+    for l in r.logs { if l.level == "error" { return l.text.clone() } }
+    "${r.method} ${r.route} answered ${r.status}"
+}
+
+/// Failures with the same fingerprint are one issue, whichever route they came from.
+priv fn fingerprint(r: RequestRecord) -> str {
+    let failing: str = ""
+    for q in r.queries { if q.failed { failing = q.sql.clone() } }
+    token_digest("${general(title_of(r))}\n$failing")
+}
+
+/// Adds one failure to its issue. A resolved issue that fails again is reopened.
+priv fn save_issue(print: str, title: str, route: str, request: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"""
+        INSERT INTO hemo_issues AS i (fingerprint, title, route, last_request) VALUES ($print, $title, $route, $request)
+        ON CONFLICT (fingerprint) DO UPDATE SET count = i.count + 1, last_seen = now(), title = EXCLUDED.title, route = EXCLUDED.route,
+            last_request = EXCLUDED.last_request, reopened = i.reopened + (i.resolved_at IS NOT NULL)::int, resolved_at = NULL
+        """.exec()?
+}
+
+priv fn save_all(got: Recorded, boot: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO hemo_processes (boot) VALUES ($boot) ON CONFLICT (boot) DO UPDATE SET seen_at = now()".exec()?
+    for t in got.routes {
+        let _ = sql"""
+            INSERT INTO hemo_route_minutes AS m (minute, method, route, count, errors, us, max_us, db_us, queries)
+            VALUES (date_trunc('minute', now()), ${t.method}, ${t.route}, ${t.count.to_i64()}, ${t.errors.to_i64()}, ${t.us.to_i64()}, ${t.max_us.to_i64()}, ${t.db_us.to_i64()}, ${t.queries.to_i64()})
+            ON CONFLICT (minute, method, route) DO UPDATE SET count = m.count + EXCLUDED.count, errors = m.errors + EXCLUDED.errors, us = m.us + EXCLUDED.us,
+                max_us = greatest(m.max_us, EXCLUDED.max_us), db_us = m.db_us + EXCLUDED.db_us, queries = m.queries + EXCLUDED.queries
+            """.exec()?
+    }
+    for r in got.requests {
+        let queries = std.json.encode(r.queries)
+        let logs = std.json.encode(r.logs)
+        let _ = sql"""
+            INSERT INTO hemo_requests (id, method, route, status, us, db_us, query_count, queries, logs)
+            VALUES (${r.id}, ${r.method}, ${r.route}, ${r.status.to_i64()}, ${r.us.to_i64()}, ${r.db_us.to_i64()}, ${r.query_count.to_i64()}, CAST($queries::text AS jsonb), CAST($logs::text AS jsonb))
+            ON CONFLICT (id) DO NOTHING
+            """.exec()?
+        if r.status >= 500 { save_issue(fingerprint(r), title_of(r), "${r.method} ${r.route}", r.id)? }
+    }
+}
+
+/// Saves everything or nothing.
+priv fn save(got: Recorded, boot: str) needs { sql.Db } fails { sql.Error } {
+    sql.tx(|mut tx: sql.Tx| -> () { provide { sql.InTx(tx.id()) } { save_all(got, boot)? } })?
+}
+
+/// Files an issue for each process that stopped reporting without shutting down.
+priv fn save_crashes() needs { sql.Db } fails { sql.Error } {
+    for boot in sql"DELETE FROM hemo_processes WHERE seen_at < now() - interval '30 seconds' RETURNING boot".query_as<Gone>()? {
+        save_issue(token_digest("crash"), "a server process ended without shutting down (its last output says why)", "process ${boot.boot}", "")?
+    }
+}
+
+@derive(sql.Row)
+priv struct Gone { priv boot: str }
+
+priv fn forget_old() needs { sql.Db } fails { sql.Error } {
+    let _ = sql"DELETE FROM hemo_requests WHERE at < now() - $KEEP_DAYS * interval '1 day'".exec()?
+    let _ = sql"DELETE FROM hemo_route_minutes WHERE minute < now() - $KEEP_DAYS * interval '1 day'".exec()?
+}
+
+/// Saves every two seconds until cancelled. If the database is away the newest records wait in
+/// memory, up to a limit; requests never wait for this.
+priv fn keep_saving(boot: str) needs { Database, Recorder, std.Log, std.sys.Clock, std.tasks.Tasks } {
+    let waiting: Option<Recorded> = .None
+    let failing = false
+    let streak: u64 = 0
+    let last = std.sys.Clock.now()
+    scope {
+        let token = std.tasks.scope_token()
+        while !token.is_cancelled() {
+            // Short sleeps, because a stopping server waits for the current one to end.
+            for _ in 0..40 { if !token.is_cancelled() { std.sys.Clock.sleep(std.time.millis(50)) } }
+            if token.is_cancelled() { break }
+            // After a gap every process looks dead, so wait until the others have reported again.
+            let now = std.sys.Clock.now()
+            if now.wrapping_sub(last) > 10_000_000_000 { streak = 0 }
+            last = now
+            let batch = std.mem.replace(mut waiting, .None) ?? Recorder.take()
+            let saved: Result<(), sql.Error> = provide { Db } {
+try save(batch, boot) }
+            match saved {
+                .Ok(_) => {
+                    provide { Db } {
+                        if streak >= 15 { save_crashes() ?? () }
+                        if streak % 1_800 == 0 { forget_old() ?? () }
+                    }
+                    streak += 1
+                    failing = false
+                }
+                .Err(e) => {
+                    let error = "$e"
+                    if !failing { std.Log.warn("hemo.observe can't save; has `db migrate` run?", [.Str("error", error)]) }
+                    failing = true
+                    streak = 0
+                    waiting = .Some(batch)
+                }
+            }
+        }
+    }
+}
+
+/// The last save, once every request has been answered.
+priv fn save_last(boot: str) needs { Database, Recorder } {
+    provide { Db } {
+        save(Recorder.take(), boot) catch { _ => return }
+        let _ = sql"DELETE FROM hemo_processes WHERE boot = $boot".exec() ?? 0
+    }
+}

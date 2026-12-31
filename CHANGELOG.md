@@ -16,4 +16,5 @@
 - Accounts: `hemo generate auth`, `hemo.Secrets`, sessions, `hemo.require_user`, `hemo.authorize` and a limit on password attempts.
 - State-changing requests from other sites are refused with 403.
 - `hemo.Error.TooMany` (429).
+- Built-in observability: `/hemo` dashboard, issues, `/metrics` and `HEMO_OBSERVE_TOKEN`. Run `hemo db migrate` to create its tables.
 - `hemo new`, `generate controller`, `server`, `routes` and `test`.

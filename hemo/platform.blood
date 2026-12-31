@@ -3,15 +3,18 @@ namespace hemo
 
 /// Threads, TLS and cryptography. Password hashing and Postgres logins use AWS-LC and the reference
 /// Argon2 code; Blood's bindings to them, and its own TLS, are unaudited. Provide `std.sys.Host` before it and `hemo.Logs` after it.
-pub layer Platform = { std.tasks.PoolTasks, crypto.awslc.Sys, crypto.awslc.Live, tls.Unaudited, Secrets.Live }
+pub layer Platform = { std.tasks.PoolTasks, crypto.awslc.Sys, crypto.awslc.Live, tls.Unaudited, Secrets.Live, Recorder.Live }
 
 /// Logs to stderr at `Info` and above: JSON lines when `HEMO_ENV` is `production`, else text.
-pub layer Logs(settings: Settings): std.Log needs { std.sys.Stdio, std.sys.Clock } {
+pub layer Logs(settings: Settings): std.Log needs { Recorder, std.sys.Stdio, std.sys.Clock } {
     let config: log.Stderr.Config = log_config(settings)
 
     fn enabled(level: std.log.Level, _target: str) -> bool { level.severity() >= std.log.Level.Info.severity() }
     fn emit(level: std.log.Level, target: str, ctx: Option<std.log.SpanContext>, msg: str, fields: [std.log.Field]) {
         provide { std.Log.Null, log.Stderr(config) } { std.Log.emit(level, target, ctx, msg, fields) }
+        let text = msg.clone()
+        for f in fields { text.push(" ${shown(f)}") }
+        Recorder.note(level_name(level), text)
     }
     fn begin_span(_level: std.log.Level, _target: str, _parent: Option<std.log.SpanContext>, _name: str, _fields: [std.log.Field]) -> Option<std.log.SpanOpen> { .None }
     fn end_span(move open: std.log.SpanOpen, _status: std.log.SpanStatus, _fields: [std.log.Field]) { let _ = open.into_parts() }
@@ -19,4 +22,18 @@ pub layer Logs(settings: Settings): std.Log needs { std.sys.Stdio, std.sys.Clock
 
 priv fn log_config(settings: Settings) -> log.Stderr.Config {
     log.Stderr.Config { format: if settings.env is .Production { .Json } else { .Text } }
+}
+
+priv fn level_name(level: std.log.Level) -> str {
+    match level { .Trace => "trace", .Debug => "debug", .Info => "info", .Warn => "warn", .Error => "error" }
+}
+
+priv fn shown(f: std.log.Field) -> str {
+    match f {
+        .Str(k, v) => "$k=$v",
+        .Int(k, v) => "$k=$v",
+        .Uint(k, v) => "$k=$v",
+        .Float(k, v) => "$k=$v",
+        .Bool(k, v) => "$k=$v",
+    }
 }

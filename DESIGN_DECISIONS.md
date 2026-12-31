@@ -41,3 +41,10 @@ Made while building Phase 3, not reviewed:
 30. **Attempts are counted per account in Postgres, before the password is checked.** The limit then holds across servers and for simultaneous guesses.
 31. **Every app links C code for password hashing** (AWS-LC and the reference Argon2), following decision 12. That code is widely used; Blood's bindings to it are unaudited.
 32. **`hemo generate auth` writes the account code into the app.** Rules about accounts differ between apps, so they should be easy to read and change. The parts that are easy to get wrong stay in hemo.
+
+Made while building observability, not reviewed:
+
+33. **Queries and log lines are tied to a request by its thread.** A worker runs one request at a time, so apps need no changes. Work a controller moves to another thread isn't attributed.
+34. **Records are saved in the app's own database.** There is nothing else to run. The price is some extra writes, at most once every two seconds, and that records wait in memory while the database is away.
+35. **The dashboard has its own password,** not an app account.
+36. **`/hemo`, `/metrics`, `/up` and `/ready` are reserved.** An app that defines them won't start.

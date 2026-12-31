@@ -1,0 +1,217 @@
+/// Recording what each request did, in memory. Nothing here waits for the network or the database.
+namespace hemo
+
+/// One statement a request ran. `sql` has placeholders, never values.
+@derive(std.Json, Eq, Show)
+pub struct QueryRecord { pub sql: str, pub us: u64, pub failed: bool }
+
+/// One line a request logged.
+@derive(std.Json, Eq, Show)
+pub struct LogRecord { pub level: str, pub text: str }
+
+/// One finished request.
+@derive(Eq, Show)
+pub struct RequestRecord {
+    pub id: str,
+    pub method: str,
+    /// The route's pattern, such as `/posts/{id}`. The path itself may identify people.
+    pub route: str,
+    pub status: u16,
+    pub us: u64,
+    pub db_us: u64,
+    pub query_count: u64,
+    pub queries: Vec<QueryRecord>,
+    pub logs: Vec<LogRecord>,
+}
+
+/// Totals for one route.
+@derive(Eq, Show)
+pub struct RouteTotals {
+    pub method: str,
+    pub route: str,
+    pub count: u64,
+    /// Answers of 500 or more.
+    pub errors: u64,
+    pub us: u64,
+    pub max_us: u64,
+    pub db_us: u64,
+    pub queries: u64,
+    /// How many requests took at most each of `BUCKETS_US`, and longer than the one before.
+    pub buckets: [u64; 10],
+}
+
+priv const BUCKETS_US: [u64; 10] = [1_000, 5_000, 10_000, 25_000, 50_000, 100_000, 250_000, 500_000, 1_000_000, 5_000_000]
+priv const BUCKET_NAMES: [str; 10] = ["0.001", "0.005", "0.01", "0.025", "0.05", "0.1", "0.25", "0.5", "1", "5"]
+
+/// Requests kept until they are stored. Beyond this they are dropped and counted.
+priv const MAX_WAITING: u64 = 1_000
+/// Fast, successful requests kept between two saves. Slow and failed ones are kept as well.
+priv const MAX_ORDINARY: u64 = 50
+/// Requests at least this slow are always kept.
+priv const SLOW_US: u64 = 500_000
+/// Statements and log lines kept for one request. All of them are counted.
+priv const MAX_DETAILS: u64 = 100
+
+/// What has happened since the last save.
+pub struct Recorded { pub requests: Vec<RequestRecord>, pub routes: Vec<RouteTotals> }
+
+priv struct Open { priv db_us: u64, priv query_count: u64, priv queries: Vec<QueryRecord>, priv logs: Vec<LogRecord> }
+
+priv struct Memory {
+    /// Requests in progress. A worker thread runs one request at a time, so its id names the request.
+    priv open: Map<u64, Open>,
+    /// Since the process started.
+    priv totals: Map<str, RouteTotals>,
+    /// Since the last save.
+    priv recent: Map<str, RouteTotals>,
+    priv waiting: Vec<RequestRecord>,
+    priv ordinary: u64,
+    priv dropped: u64,
+    priv refused: u64,
+}
+
+pub shareable service Recorder {
+    /// A request starts on this thread.
+    fn begin()
+    /// The request on this thread ran a statement.
+    fn query(sql_text: str, us: u64, failed: bool)
+    /// The request on this thread logged a line.
+    fn note(level: str, text: str)
+    /// The request on this thread is answered.
+    fn finish(id: str, method: str, route: str, status: u16, us: u64)
+    /// A request was turned away before it reached the application.
+    fn refused()
+    /// Hands over everything not saved yet.
+    fn take() -> Recorded
+    /// Prometheus text.
+    fn metrics() -> str
+}
+
+priv fn new_memory() -> std.sync.Shared<std.sync.Mutex<Memory>> {
+    std.sync.Shared.new_mutex<Memory>(Memory { open: Map.new(), totals: Map.new(), recent: Map.new(), waiting: [], ordinary: 0, dropped: 0, refused: 0 })
+}
+
+priv fn add_to(mut totals: Map<str, RouteTotals>, r: RequestRecord) {
+    let i = totals.ensure("${r.method} ${r.route}", RouteTotals {
+        method: r.method.clone(), route: r.route.clone(), count: 0, errors: 0, us: 0, max_us: 0, db_us: 0, queries: 0, buckets: [0; 10],
+    })
+    totals.with_value_mut(i, |mut t| {
+        t.count += 1
+        if r.status >= 500 { t.errors += 1 }
+        t.us += r.us
+        t.max_us = std.num.max(t.max_us, r.us)
+        t.db_us += r.db_us
+        t.queries += r.query_count
+        for b in 0..10 {
+            if r.us <= BUCKETS_US[b] {
+                t.buckets[b] += 1
+                break
+            }
+        }
+    })
+}
+
+priv fn Memory.finish(mut m: Memory, thread: u64, move r: RequestRecord) {
+    let Open { db_us, query_count, queries, logs } = m.open.take_or(thread, Open { db_us: 0, query_count: 0, queries: [], logs: [] })
+    r.db_us = db_us
+    r.query_count = query_count
+    r.queries = queries
+    r.logs = logs
+    add_to(mut m.totals, r)
+    add_to(mut m.recent, r)
+    let ordinary = r.status < 500 && r.us < SLOW_US
+    if ordinary {
+        if m.ordinary >= MAX_ORDINARY { return }
+        m.ordinary += 1
+    }
+    if m.waiting.len() >= MAX_WAITING { m.dropped += 1 } else { m.waiting.push(move r) }
+}
+
+priv fn seconds(us: u64) -> str {
+    let digits = "${1_000_000 + us % 1_000_000}"
+    "${us / 1_000_000}.${digits[1..7]}"
+}
+
+priv fn Memory.metrics(m: Memory) -> str {
+    let out: str = "# TYPE hemo_request_duration_seconds histogram\n"
+    for t in m.totals.values_view() {
+        let labels = "method=\"${t.method}\",route=\"${t.route}\""
+        let below: u64 = 0
+        for b in 0..10 {
+            below += t.buckets[b]
+            out.push("hemo_request_duration_seconds_bucket{$labels,le=\"${BUCKET_NAMES[b]}\"} $below\n")
+        }
+        out.push("hemo_request_duration_seconds_bucket{$labels,le=\"+Inf\"} ${t.count}\n")
+        out.push("hemo_request_duration_seconds_sum{$labels} ${seconds(t.us)}\n")
+        out.push("hemo_request_duration_seconds_count{$labels} ${t.count}\n")
+    }
+    out.push("# TYPE hemo_request_errors_total counter\n")
+    for t in m.totals.values_view() { out.push("hemo_request_errors_total{method=\"${t.method}\",route=\"${t.route}\"} ${t.errors}\n") }
+    out.push("# TYPE hemo_queries_total counter\n")
+    for t in m.totals.values_view() { out.push("hemo_queries_total{method=\"${t.method}\",route=\"${t.route}\"} ${t.queries}\n") }
+    out.push("# TYPE hemo_query_seconds_total counter\n")
+    for t in m.totals.values_view() { out.push("hemo_query_seconds_total{method=\"${t.method}\",route=\"${t.route}\"} ${seconds(t.db_us)}\n") }
+    out.push("# TYPE hemo_requests_refused_total counter\nhemo_requests_refused_total ${m.refused}\n")
+    out.push("# TYPE hemo_records_dropped_total counter\nhemo_records_dropped_total ${m.dropped}\n")
+    out
+}
+
+priv fn close_memory(move held: std.sync.Shared<std.sync.Mutex<Memory>>) { std.sync.Shared.release_mutex<Memory>(move held) }
+
+/// Changes the request in progress on this thread. Work outside a request, such as hemo's own
+/// saving, isn't recorded.
+priv fn change_open(held: std.sync.Shared<std.sync.Mutex<Memory>>, change: (mut Open) -> ()) {
+    let thread = std.perf.thread_id()
+    held.with_mutex(|mut m| { if m.open.index_of_opt(thread) is .Some(i) { m.open.with_value_mut(i, change) } })
+}
+
+priv fn begin_in(held: std.sync.Shared<std.sync.Mutex<Memory>>) {
+    let thread = std.perf.thread_id()
+    held.with_mutex(|mut m| { let _ = m.open.put(thread, Open { db_us: 0, query_count: 0, queries: [], logs: [] }) })
+}
+
+priv fn finish_in(held: std.sync.Shared<std.sync.Mutex<Memory>>, id: str, method: str, route: str, status: u16, us: u64) {
+    let thread = std.perf.thread_id()
+    held.with_mutex(|mut m| {
+        m.finish(thread, RequestRecord { id: id.clone(), method: method.clone(), route: route.clone(), status, us, db_us: 0, query_count: 0, queries: [], logs: [] })
+    })
+}
+
+priv fn take_from(held: std.sync.Shared<std.sync.Mutex<Memory>>) -> Recorded {
+    held.with_mutex(|mut m| -> Recorded {
+        m.ordinary = 0
+        Recorded { requests: std.mem.replace(mut m.waiting, []), routes: std.mem.replace(mut m.recent, Map.new()).values() }
+    })
+}
+
+pub layer Recorder.Live: Recorder {
+    let memory: std.sync.Shared<std.sync.Mutex<Memory>> = new_memory()
+    defer close_memory(move memory)
+
+    fn begin() { begin_in(memory) }
+    fn query(sql_text: str, us: u64, failed: bool) {
+        change_open(memory, |mut o| {
+            o.db_us += us
+            o.query_count += 1
+            if o.queries.len() < MAX_DETAILS { o.queries.push(QueryRecord { sql: sql_text.clone(), us, failed }) }
+        })
+    }
+    fn note(level: str, text: str) {
+        change_open(memory, |mut o| { if o.logs.len() < MAX_DETAILS { o.logs.push(LogRecord { level: level.clone(), text: text.clone() }) } })
+    }
+    fn finish(id: str, method: str, route: str, status: u16, us: u64) { finish_in(memory, id, method, route, status, us) }
+    fn refused() { memory.with_mutex(|mut m| { m.refused += 1 }) }
+    fn take() -> Recorded { take_from(memory) }
+    fn metrics() -> str { memory.with_mutex(|mut m| -> str { m.metrics() }) }
+}
+
+/// Records nothing.
+pub layer Recorder.None: Recorder {
+    fn begin() {}
+    fn query(_sql_text: str, _us: u64, _failed: bool) {}
+    fn note(_level: str, _text: str) {}
+    fn finish(_id: str, _method: str, _route: str, _status: u16, _us: u64) {}
+    fn refused() {}
+    fn take() -> Recorded { Recorded { requests: [], routes: [] } }
+    fn metrics() -> str { "" }
+}

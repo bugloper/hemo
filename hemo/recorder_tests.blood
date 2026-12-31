@@ -1,0 +1,46 @@
+namespace hemo
+
+test "recorder: a request keeps its queries and log lines, and nothing outside one is kept" {
+    provide { Recorder.Live } {
+        Recorder.query("SELECT 0", 5, false)
+        Recorder.begin()
+        Recorder.query("SELECT 1", 30, false)
+        Recorder.query("SELECT 2", 12, true)
+        Recorder.note("error", "it broke")
+        Recorder.finish("a-1", "GET", "/posts/{id}", 500, 2_000)
+        let got = Recorder.take()
+        assert got.requests.len() == 1 && got.routes.len() == 1
+        let r = got.requests[0].clone()
+        assert r.db_us == 42 && r.query_count == 2 && r.queries[1].failed && r.logs[0].text == "it broke"
+        assert got.routes[0].errors == 1 && got.routes[0].count == 1
+        assert Recorder.take().requests.is_empty()
+    }
+}
+
+test "recorder: failures are kept when ordinary requests are not, and the queue has a limit" {
+    provide { Recorder.Live } {
+        for _ in 0..200 { Recorder.finish("x", "GET", "/", 200, 10) }
+        for _ in 0..1_000 { Recorder.finish("x", "GET", "/", 500, 10) }
+        let text = Recorder.metrics()
+        assert text.contains("hemo_records_dropped_total 50\n")
+        let got = Recorder.take()
+        assert got.requests.len() == 1_000 && got.routes[0].count == 1_200
+        Recorder.finish("x", "GET", "/", 200, 10)
+        assert Recorder.take().requests.len() == 1
+    }
+}
+
+test "recorder: metrics count every request, by route and never by path" {
+    provide { Recorder.Live } {
+        Recorder.finish("a", "GET", "/posts/{id}", 200, 900)
+        Recorder.finish("b", "GET", "/posts/{id}", 200, 30_000)
+        Recorder.finish("c", "GET", "/posts/{id}", 503, 9_000_000)
+        let text = Recorder.metrics()
+        let labels = "method=\"GET\",route=\"/posts/{id}\""
+        assert text.contains("hemo_request_duration_seconds_bucket{$labels,le=\"0.001\"} 1\n")
+        assert text.contains("hemo_request_duration_seconds_bucket{$labels,le=\"0.05\"} 2\n")
+        assert text.contains("hemo_request_duration_seconds_bucket{$labels,le=\"+Inf\"} 3\n")
+        assert text.contains("hemo_request_duration_seconds_sum{$labels} 9.030900\n")
+        assert text.contains("hemo_request_errors_total{$labels} 1\n")
+    }
+}

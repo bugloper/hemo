@@ -15,7 +15,7 @@ Phases 1 and 2 are built and passed their exit tests on macOS arm64. Phase 3 is 
 
 The example app comes before jobs and mail, so real use can correct the core API while it is still cheap to change.
 
-The order is Identity, then observability steps O1 to O3, then deployment, then the rest. Observability comes before deployment so that the first deployed app can already be watched, and after Identity because its dashboard needs a login in production.
+The order is Identity, then observability steps O1 to O3, then deployment, then the rest. Observability comes before deployment so that the first deployed app can already be watched.
 
 ## Capability status
 
@@ -49,7 +49,9 @@ The order is Identity, then observability steps O1 to O3, then deployment, then 
 | Permissions | **Minimal:** `require_user` and `authorize` only |
 | Password reset, email verification | Not started; they need mail (Phase 5) |
 | API tokens | Not started |
-| Observability, deployment, Phases 4 to 6 | Not started |
+| Request recording, `/metrics`, issues, `/hemo` dashboard | Tested, checked live, dashboard and metrics in CI |
+| Export to Grafana and Sentry, `hemo profile` | Not started |
+| Deployment, Phases 4 to 6 | Not started |
 
 ## Phase 1 results
 
@@ -87,3 +89,16 @@ A release build in production mode, on the same laptop:
 - **Finding accounts:** a failed login took a median of 16.8 ms for a known address and 16.7 ms for an unknown one (64 each, interleaved).
 - **Cross-site:** a login with the right password but another site's `Origin` got 403.
 - **Logs** contained no address or password.
+
+## Observability results
+
+- **Losing the database:** with Postgres stopped, 11,999 of 11,999 requests to a route without queries got 200. When it returned, all 11,999 were saved.
+- **Crash:** an out-of-bounds index killed the process. The next one filed it once, and normal stops file nothing.
+- **Cost:** hemo before and after this change, same app, 50 connections, 16 workers, three alternating 4 s runs on a laptop that was not idle:
+
+| Route | Before, requests/s | After, requests/s |
+|---|---|---|
+| No database | 52,560 to 81,579 | 46,243 to 61,410 |
+| One row by key | 30,435 to 37,216 | 27,521 to 35,606 |
+
+By the medians, recording costs about 15% of the highest throughput. It can't be turned off yet. Memory went from 3.4 to 8.4 MB.
