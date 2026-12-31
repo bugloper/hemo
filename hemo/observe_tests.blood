@@ -64,6 +64,7 @@ test "dashboard: shows a repeated query, a failure and its request, and escapes 
         provide { TestDatabase(url, []), Db } {
             install_tables()?
             let r = failed("req-1", "/posts/{id}", "<script>alert(1)</script>")
+            r.started_ns = std.time.wall_ns() // The overview shows the last hour.
             r.queries = [QueryRecord { sql: "SELECT name FROM authors WHERE id = $$1", us: 40, failed: false } for _ in 0..6]
             save(Recorded { requests: [r.clone()], routes: [RouteTotals { method: "GET", route: "/posts/{id}", count: 1, errors: 1, us: 900, max_us: 900, db_us: 240, queries: 6, buckets: [0; 10] }] }, "boot", "r1")?
 
