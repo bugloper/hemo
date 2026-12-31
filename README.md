@@ -129,3 +129,7 @@ Read from the environment, then `.env`, then these defaults:
 ## More
 
 [Architecture](ARCHITECTURE.md) · [Decisions](DESIGN_DECISIONS.md) · [Roadmap](ROADMAP.md) · [Blood capabilities](docs/BLOOD.md) · [Observability](docs/OBSERVABILITY.md) · [Deployment](docs/INFRASTRUCTURE.md) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md)
+
+## License
+
+[MIT](LICENSE)
