@@ -6,6 +6,10 @@ service Door {
     fn enter(id: i64) -> http.Response fails { Error }
     @http.get(path: "/me", body_plan: .Worker)
     fn me() -> str fails { Error }
+    @http.post(path: "/me", body_plan: .Worker)
+    fn change_me() -> str fails { Error }
+    @http.post(path: "/password", body_plan: .Worker)
+    fn personal() -> str fails { Error }
     @http.post(path: "/out", body_plan: .Worker)
     fn leave() -> http.Response fails { Error }
 }
@@ -13,19 +17,21 @@ service Door {
 layer Door.Live: Door needs { sql.Db, Secrets, Current, Identity } {
     fn enter(id: i64) -> http.Response fails { Error } { sign_in(id, http.Response.status(204))? }
     fn me() -> str fails { Error } { "${require_user()?}" }
+    fn change_me() -> str fails { Error } { "${require_user()?}" }
+    fn personal() -> str fails { Error } { "${require_in_person()?}" }
     fn leave() -> http.Response fails { Error } { sign_out(http.Response.status(204))? }
 }
 
 layer DoorApp: App needs { Database, Secrets } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { let _ = http.ApiTable.register<Door.Http.Routes>(mut b, 0)? }
     fn handle(context: Context, mut req: http.Request) -> http.Response {
-        let token = session_token(context, req)
-        provide { Current.Of(context), Db, Identity.Session(token), Door.Live, Door.Http.App } { http.App.handle(mut req) }
+        let given = credentials(context, req)
+        provide { Current.Of(context), Db, Identity.Of(given), Door.Live, Door.Http.App } { http.App.handle(mut req) }
     }
 }
 
 fn tables() -> Vec<Migration> {
-    [Migration { version: 1, name: "sessions", up: "CREATE TABLE users (id BIGINT PRIMARY KEY); INSERT INTO users VALUES (1), (2); $SESSION_TABLES", down: "DROP TABLE hemo_attempts, hemo_sessions, users" }]
+    [Migration { version: 1, name: "sessions", up: "CREATE TABLE users (id BIGINT PRIMARY KEY); INSERT INTO users VALUES (1), (2); $SESSION_TABLES", down: "$DROP_SESSION_TABLES, users" }]
 }
 
 /// The `name=value` part of a response's cookie.
@@ -162,4 +168,49 @@ fn check_post(name: str, value: str, status: u16) needs { http.Exchange } {
     let r = hemo.testing.call(http.TestReq.post("/hello").header("Host", "app.example").header(name, value)
         .header("Content-Type", "application/json").body_text("{\"name\":\"bo\"}"))
     assert r.status == status
+}
+
+fn as_program(move req: http.TestReq, token: str) -> u16 needs { http.Exchange } { hemo.testing.call(req.header("Authorization", "Bearer $token")).status }
+
+test "API tokens: read, write, never personal, and gone when expired or revoked" {
+    provide { TestPlatform } {
+        let url = test_url()?
+        provide { TestDatabase(url, tables()), Db, DoorApp, Testing } {
+            let reader = create_api_token(1, "report", false, 30)?
+            let writer = create_api_token(1, "sync", true, 0)?
+            assert reader.starts_with("hemo_") && as_program(http.TestReq.get("/me"), reader) == 200
+            assert as_program(http.TestReq.post("/me"), reader) == 403 && as_program(http.TestReq.post("/me"), writer) == 200
+            assert as_program(http.TestReq.post("/password"), writer) == 403
+            assert as_program(http.TestReq.get("/me"), "hemo_wrong") == 401
+            // A cookie beside a bad token doesn't rescue the request.
+            let cookie = cookie_of(hemo.testing.call(http.TestReq.post("/in/1")))
+            assert as_program(http.TestReq.get("/me").header("Cookie", cookie), "hemo_wrong") == 401
+            assert hemo.testing.call(http.TestReq.post("/password").header("Cookie", cookie)).status == 200
+
+            let all = api_tokens(1)?
+            assert all.len() == 2 && all[0].name == "report" && all[0].expires_at is .Some(_) && all[1].expires_at is .None && all[1].last_used_at is .Some(_)
+            assert !std.json.encode(all).contains(reader) && api_tokens(2)?.is_empty()
+            assert (try revoke_api_token(2, all[0].id)) is .Err(.NotFound)
+            revoke_api_token(1, all[0].id)?
+            assert as_program(http.TestReq.get("/me"), reader) == 401
+            let _ = sql"UPDATE hemo_tokens SET expires_at = now()".exec()?
+            assert as_program(http.TestReq.get("/me"), writer) == 401
+        }
+    }
+}
+
+test "links: work once, for one purpose, until they expire or are replaced" {
+    provide { TestPlatform } {
+        let url = test_url()?
+        provide { TestDatabase(url, tables()), Db, DoorApp, Testing } {
+            let first = create_link("reset", "ada@example.com", 60)?
+            let second = create_link("reset", "ada@example.com", 60)?
+            assert use_link("reset", first)? is .None && use_link("verify", second)? is .None
+            assert use_link("reset", second)? == .Some("ada@example.com")
+            assert use_link("reset", second)? is .None
+            let late = create_link("reset", "ada@example.com", 60)?
+            let _ = sql"UPDATE hemo_links SET expires_at = now()".exec()?
+            assert use_link("reset", late)? is .None
+        }
+    }
 }

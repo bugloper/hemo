@@ -1,0 +1,82 @@
+/// API tokens for programs, and one-time links for emails. `hemo generate auth` creates the tables.
+namespace hemo
+
+/// An API token as its owner sees it. The token itself is shown once, when it is created.
+@derive(std.Json, sql.Row, Eq, Show)
+pub struct ApiToken {
+    pub id: i64,
+    pub name: str,
+    /// Without this the token can only read.
+    pub can_write: bool,
+    pub created_at: Time,
+    pub expires_at: Option<Time>,
+    /// To the minute.
+    pub last_used_at: Option<Time>,
+}
+
+/// So that people and secret scanners recognise one.
+priv const TOKEN_PREFIX: str = "hemo_"
+
+@derive(sql.Row)
+priv struct TokenUse { priv id: i64, priv user_id: i64, priv can_write: bool, priv stale: bool }
+
+/// Whose token this is. A token that can only read gets 403 for anything else.
+priv fn token_user(token: str, writes: bool) -> Option<i64> needs { sql.Db } fails { Error } {
+    if !token.starts_with(TOKEN_PREFIX) { return .None }
+    let digest = token_digest(token)
+    let found = sql"""
+        SELECT id, user_id, can_write, coalesce(last_used_at < now() - interval '1 minute', true) AS stale
+        FROM hemo_tokens WHERE token_digest = $digest AND (expires_at IS NULL OR expires_at > now())
+        """.query_as<TokenUse>() catch { e => fail Error.from_sql(e) }
+    if found.is_empty() { return .None }
+    let t = found[0].clone()
+    if writes && !t.can_write { fail .Forbidden }
+    if t.stale {
+        let id = t.id
+        let _ = sql"UPDATE hemo_tokens SET last_used_at = now() WHERE id = $id".exec() catch { e => fail Error.from_sql(e) }
+    }
+    .Some(t.user_id)
+}
+
+/// Creates a token that acts as `user_id`, and returns it. It can't be shown again. With `days` 0
+/// it never expires.
+pub fn create_api_token(user_id: i64, name: str, can_write: bool, days: i64) -> str needs { sql.Db, Secrets } fails { Error } {
+    let token = "$TOKEN_PREFIX${Secrets.token()?}"
+    let digest = token_digest(token)
+    let _ = sql"""
+        INSERT INTO hemo_tokens (token_digest, user_id, name, can_write, expires_at)
+        VALUES ($digest, $user_id, $name, $can_write, CASE WHEN $days > 0 THEN now() + $days * interval '1 day' END)
+        """.exec() catch { e => fail Error.from_sql(e) }
+    token
+}
+
+pub fn api_tokens(user_id: i64) -> Vec<ApiToken> needs { sql.Db } fails { Error } {
+    sql"SELECT id, name, can_write, created_at, expires_at, last_used_at FROM hemo_tokens WHERE user_id = $user_id ORDER BY id".query_as<ApiToken>() catch { e => fail Error.from_sql(e) }
+}
+
+/// Ends one of the user's tokens, or fails with `NotFound`.
+pub fn revoke_api_token(user_id: i64, id: i64) needs { sql.Db } fails { Error } {
+    let gone = sql"DELETE FROM hemo_tokens WHERE id = $id AND user_id = $user_id".exec() catch { e => fail Error.from_sql(e) }
+    if gone == 0 { fail .NotFound }
+}
+
+/// Ends every API token of a user.
+pub fn revoke_api_tokens(user_id: i64) needs { sql.Db } fails { Error } {
+    let _ = sql"DELETE FROM hemo_tokens WHERE user_id = $user_id".exec() catch { e => fail Error.from_sql(e) }
+}
+
+/// A token for a link that works once, for `minutes`. Whoever has it speaks for `subject`, such as
+/// an email address, but only for `purpose`. Earlier ones for the same pair stop working.
+pub fn create_link(purpose: str, subject: str, minutes: i64) -> str needs { sql.Db, Secrets } fails { Error } {
+    let token = Secrets.token()?
+    let digest = token_digest(token)
+    let _ = sql"DELETE FROM hemo_links WHERE expires_at <= now() OR (purpose = $purpose AND subject = $subject)".exec() catch { e => fail Error.from_sql(e) }
+    let _ = sql"INSERT INTO hemo_links (token_digest, purpose, subject, expires_at) VALUES ($digest, $purpose, $subject, now() + $minutes * interval '1 minute')".exec() catch { e => fail Error.from_sql(e) }
+    token
+}
+
+/// Uses up a link and returns its subject. `.None` if it was used, has expired or never existed.
+pub fn use_link(purpose: str, token: str) -> Option<str> needs { sql.Db } fails { Error } {
+    let digest = token_digest(token)
+    sql"DELETE FROM hemo_links WHERE token_digest = $digest AND purpose = $purpose AND expires_at > now() RETURNING subject".scalar_opt<str>() catch { e => fail Error.from_sql(e) }
+}

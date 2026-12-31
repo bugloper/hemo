@@ -4,25 +4,39 @@ namespace hemo
 /// How long a session lasts, however much it is used.
 priv const SESSION_SECONDS: u64 = 1_209_600
 /// Password attempts allowed for one account in 15 minutes.
-priv const MAX_ATTEMPTS: i64 = 10
+pub const PASSWORD_ATTEMPTS: i64 = 10
+
+/// What a request offers to say who it is from.
+pub struct Credentials {
+    /// The session cookie's token.
+    priv session: Option<str>,
+    /// An API token, from `Authorization: Bearer`. It wins over the cookie.
+    priv bearer: Option<str>,
+    /// Whether the request could change something.
+    priv writes: bool,
+}
 
 /// The signed-in user, looked up when asked for.
 pub service Identity {
     fn user_id() -> Option<i64> fails { Error }
+    /// Whether the user logged in themselves, instead of a program using an API token.
+    fn in_person() -> bool
     /// Ends this session, if there is one.
     fn sign_out() fails { Error }
 }
 
-/// Reads the session cookie's token against the database. The database holds only a hash of it, so
+/// Reads the session cookie or API token against the database. The database holds only hashes, so
 /// a leaked copy can't be used to sign in.
-pub layer Identity.Session(token: Option<str>): Identity needs { sql.Db } {
+pub layer Identity.Of(given: Credentials): Identity needs { sql.Db } {
     fn user_id() -> Option<i64> fails { Error } {
-        let .Some(t) = token else { return .None }
+        if given.bearer is .Some(t) { return token_user(t, given.writes)? }
+        let .Some(t) = given.session else { return .None }
         let digest = token_digest(t)
         sql"SELECT user_id FROM hemo_sessions WHERE token_digest = $digest AND expires_at > now()".scalar_opt<i64>() catch { e => fail Error.from_sql(e) }
     }
+    fn in_person() -> bool { given.bearer is .None }
     fn sign_out() fails { Error } {
-        let .Some(t) = token else { return }
+        let .Some(t) = given.session else { return }
         let digest = token_digest(t)
         let _ = sql"DELETE FROM hemo_sessions WHERE token_digest = $digest".exec() catch { e => fail Error.from_sql(e) }
     }
@@ -31,6 +45,14 @@ pub layer Identity.Session(token: Option<str>): Identity needs { sql.Db } {
 /// The signed-in user's id, or 401.
 pub fn require_user() -> i64 needs { Identity } fails { Error } {
     let .Some(id) = Identity.user_id()? else { fail .Unauthorized }
+    id
+}
+
+/// The user's id if they logged in themselves, or 403 for an API token. Use it for whatever a
+/// stolen token must not be able to do, such as changing a password or creating more tokens.
+pub fn require_in_person() -> i64 needs { Identity } fails { Error } {
+    let id = require_user()?
+    authorize(Identity.in_person())?
     id
 }
 
@@ -43,9 +65,11 @@ priv fn token_digest(token: str) -> str { std.text.to_hex(std.crypto.sha256(std.
 /// subdomain can't plant one. Development has no HTTPS.
 priv fn cookie_name(env: Env) -> str { if env is .Production { "__Host-session" } else { "session" } }
 
-pub fn session_token(context: Context, req: http.Request) -> Option<str> {
-    let .Some(cookies) = req.header("Cookie") else { return .None }
-    http.Cookie.get(cookies, cookie_name(context.env))
+pub fn credentials(context: Context, req: http.Request) -> Credentials {
+    let session: Option<str> = match req.header("Cookie") { .Some(c) => http.Cookie.get(c, cookie_name(context.env)), .None => .None }
+    let header: str = req.header("Authorization") ?? ""
+    let bearer: Option<str> = if std.text.lower(header).starts_with("bearer ") { .Some(header[7..header.len()].trim()) } else { .None }
+    Credentials { session, bearer, writes: match req.method() { .Get | .Head | .Options => false, _ => true } }
 }
 
 /// Starts a session for a user who has just proved who they are, and returns `response` with its
@@ -77,13 +101,13 @@ priv fn with_cookie(move response: http.Response, value: str, max_age: u64) -> h
     response.with_header("Set-Cookie", cookie).with_header("Cache-Control", "no-store")
 }
 
-/// Counts a password attempt for `account` and answers 429 after too many. It counts before the
-/// password is checked, so simultaneous guesses can't slip past the limit.
-pub fn count_attempt(account: str) needs { sql.Db } fails { Error } {
+/// Counts an attempt at something for `account` and answers 429 after more than `most` in 15
+/// minutes. Call it before checking a password, so simultaneous guesses can't slip past the limit.
+pub fn count_attempt(account: str, most: i64 = PASSWORD_ATTEMPTS) needs { sql.Db } fails { Error } {
     let digest = token_digest(account)
     let _ = sql"DELETE FROM hemo_attempts WHERE started_at < now() - interval '15 minutes'".exec() catch { e => fail Error.from_sql(e) }
     let count = sql"INSERT INTO hemo_attempts (account_digest) VALUES ($digest) ON CONFLICT (account_digest) DO UPDATE SET attempts = hemo_attempts.attempts + 1 RETURNING attempts".scalar<i64>() catch { e => fail Error.from_sql(e) }
-    if count > MAX_ATTEMPTS { fail .TooMany }
+    if count > most { fail .TooMany }
 }
 
 /// Forgets the attempts for `account` after a successful sign-in.
@@ -108,4 +132,24 @@ pub const SESSION_TABLES: str = """
         started_at TIMESTAMPTZ NOT NULL DEFAULT now()
     );
     CREATE INDEX ON hemo_attempts (started_at);
+    CREATE TABLE hemo_tokens (
+        id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        token_digest TEXT NOT NULL UNIQUE,
+        user_id BIGINT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        can_write BOOLEAN NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        expires_at TIMESTAMPTZ,
+        last_used_at TIMESTAMPTZ
+    );
+    CREATE INDEX ON hemo_tokens (user_id);
+    CREATE TABLE hemo_links (
+        token_digest TEXT PRIMARY KEY,
+        purpose TEXT NOT NULL,
+        subject TEXT NOT NULL,
+        expires_at TIMESTAMPTZ NOT NULL
+    );
+    CREATE INDEX ON hemo_links (purpose, subject);
     """
+
+pub const DROP_SESSION_TABLES: str = "DROP TABLE hemo_links, hemo_tokens, hemo_attempts, hemo_sessions"
