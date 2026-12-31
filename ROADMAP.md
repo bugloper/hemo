@@ -51,8 +51,8 @@ The order is Identity, then observability steps O1 to O3, then deployment, then 
 | API tokens | Not started |
 | Request recording, `/metrics`, issues, `/hemo` dashboard | Tested, checked live, dashboard and metrics in CI |
 | Export to Grafana and Sentry, `hemo profile` | Not started |
-| Deploying to your own server: `setup`, `deploy`, `rollback`, `status`, `logs`, `secrets`, `backup` | Tested on Ubuntu 24.04, arm64 in a local VM and x64 in CI. Not tried: a public certificate, S3 backups |
-| Deploying beside other sites (`[shared]`) | Tested in a local arm64 VM; not in CI |
+| Deploying to your own server: `setup`, `deploy`, `rollback`, `status`, `logs`, `secrets`, `backup` | Tested on Ubuntu 24.04, arm64 in a local VM and x64 in CI. Not tried: a rented server, a public certificate in this mode, S3 backups |
+| Deploying beside other sites (`[shared]`) | Tested in a local arm64 VM, and used on a real x64 server with a public certificate; not in CI |
 | Creating servers (DigitalOcean first), security audit, several servers | Not started |
 | Phases 4 to 6 | Not started |
 
@@ -124,3 +124,4 @@ Beside another site, on the same kind of VM with Docker and a shared Caddy:
 - **A site file that claims the other site's domain** was refused and taken out again.
 - **Not changed by setup:** the other containers, SSH settings and packages. Docker added 4 firewall rules for the private network.
 - **Server rebooted:** both sites came back by themselves.
+- **On a real x64 server with several other sites:** setup, a deploy and a rollback from a Mac, with a certificate from Let's Encrypt. None of the 399 requests to the app during the second deploy and the rollback failed. The app used 3 MB of memory and its Postgres 54 MB.
