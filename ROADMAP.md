@@ -57,7 +57,7 @@ The order is Identity, then observability steps O1 to O3, then deployment, then 
 | `hemo profile` | Checked live on macOS and Linux, arm64: a planted slow function is named. Reading both formats is tested |
 | Deploying to your own server: `setup`, `deploy`, `rollback`, `status`, `logs`, `secrets`, `backup` | Tested on Ubuntu 24.04, arm64 in a local VM and x64 in CI. Not tried: a rented server, a public certificate in this mode, S3 backups |
 | Deploying beside other sites (`[shared]`) | Tested in CI on x64 and in a local arm64 VM, and used on a real server with a public certificate |
-| `hemo audit` | Tested. On a throwaway arm64 server, 24 settings were broken on purpose and all are found; the audit changed no file. Partly checked in CI on x64, in both modes. Not tried: the scan of a distant server's ports. No hardened profile |
+| `hemo audit` | Tested. On a throwaway arm64 server, 24 settings were broken on purpose and all are found; the audit changed no file. Partly checked in CI on x64, in both modes, and used on a real shared server, port scan included. No hardened profile |
 | Creating servers (DigitalOcean first), several servers | Not started |
 | Uploads, files in a folder | Tested, with 20,000 damaged forms; on a deployed server in CI |
 | Files in S3 | Signing tested; checked live against rclone's S3 server. Not tried: AWS, R2 or another provider |

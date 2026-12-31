@@ -56,7 +56,7 @@ priv fn judge(facts: Map<str, str>, shared: bool, tool: str) -> Vec<Finding> {
     a.check("updates.timer", "The update timer runs", "update_timer", is_active, "systemctl enable --now apt-daily-upgrade.timer")
     a.check("updates.waiting", "No security update is waiting", "security_updates", |v| v == "0", "unattended-upgrade, then restart if asked")
     a.check("updates.lists", "The server looked for updates in the last 3 days", "lists_age_days", |v| (v.parse_u64() ?? 99) <= 3, "apt-get update, and see why it stopped")
-    a.check("updates.restart", "No update waits for a restart", "restart_needed", is_no, "restart the server when it suits you; everything starts again by itself")
+    a.check("updates.restart", "No update waits for a restart", "restart_needed", is_no, if shared { "restart the server when it suits every site on it; first check that each container starts again by itself" } else { "restart the server when it suits you; the app and database start again by themselves" })
     a.check("clock", "The clock is synchronised", "clock_synced", |v| v == "NTP=yes NTPSynchronized=yes", "timedatectl set-ntp true")
 
     a.check("firewall", "The firewall refuses what isn't allowed", "firewall", |v| v == "active deny" || v == "active reject", if shared { "turn on ufw, allowing SSH first; containers with published ports bypass it" } else { SETUP })
@@ -148,7 +148,13 @@ priv const NOT_CHECKED: [str; 7] = [
     "IPv6 from the outside, and ports other than the 16 it tried",
 ]
 
-priv fn describe_audit(all: [Finding], t: Target, markdown: bool) -> str {
+/// Ports beyond SSH and the web that programs on a shared server opened. hemo can't tell which are meant to be.
+priv fn other_ports(facts: Map<str, str>) -> Vec<str> {
+    let ssh = (facts.lookup("ssh_ports") ?? "").split(" ")
+    [p.clone() for p in (facts.lookup("open_ports") ?? "").split(" ") if p != "." && !p.is_empty() && p != "80" && p != "443" && !ssh.contains(p)]
+}
+
+priv fn describe_audit(all: [Finding], t: Target, ports: [str], markdown: bool) -> str {
     let out = if markdown { "# Security audit of ${t.domain}\n" } else { "Security audit of ${t.domain}\n" }
     let parts: Vec<(Verdict, str)> = [(.Fail, "Needs fixing"), (.Unknown, "Unknown: the check couldn't run"), (.Accepted, "Failed, and accepted in infra/*.toml"), (.Pass, "Passed")]
     for p in parts {
@@ -164,6 +170,10 @@ priv fn describe_audit(all: [Finding], t: Target, markdown: bool) -> str {
     }
     out.push(if markdown { "\n## Not checked\n\n" } else { "\nNot checked:\n" })
     for n in NOT_CHECKED { out.push(if markdown { "- $n\n" } else { "  $n\n" }) }
+    if !t.caddy.is_empty() && !ports.is_empty() {
+        let line = "ports other programs opened: ${std.text.join(ports.to_vec(), ", ")}. Check that each is meant to be public; `ss -ltnp` names the program"
+        out.push(if markdown { "- $line\n" } else { "  $line\n" })
+    }
     if !t.caddy.is_empty() { out.push(if markdown { "- the other sites on this server\n" } else { "  the other sites on this server\n" }) }
     out.push("\n${count(all, .Pass)} passed, ${count(all, .Fail)} need fixing, ${count(all, .Unknown)} unknown, ${count(all, .Accepted)} accepted. Passing doesn't make a server secure.\n")
     out
@@ -185,6 +195,6 @@ pub fn audit(environment: str, markdown: bool) -> u8 needs { std.sys.Fs, std.sys
     if facts.lookup("finished") is .None { fail Refused { why: "the server's answer was cut short; nothing was changed" } }
     let all = judge(facts, shared, tool)
     accept(mut all, t.accept)?
-    std.sys.Stdio.write_out(describe_audit(all, t, markdown))?
+    std.sys.Stdio.write_out(describe_audit(all, t, other_ports(facts), markdown))?
     if count(all, .Fail) + count(all, .Unknown) == 0 { 0 } else { 1 }
 }

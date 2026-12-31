@@ -119,6 +119,13 @@ test "audit: each broken setting is found, and only that one" {
     }
 }
 
+test "audit: a shared server's report names the ports other programs opened" {
+    let facts = parse_facts("ssh_ports=22\nopen_ports=22 80 443 1935 8189 .\n")
+    assert other_ports(facts) == ["1935", "8189"] && other_ports(parse_facts("open_ports=.")).is_empty()
+    let t = parse_target("app = \"shop\"\n[server]\nhost = \"h\"\n[web]\ndomain = \"d.com\"\n[shared]\nuser = \"root\"\ncaddy = \"c\"\nnetwork = \"n\"\nsites = \"/s\"\n", "x")?
+    assert describe_audit([], t, other_ports(facts), false).contains("opened: 1935, 8189.")
+}
+
 test "audit: accepted failures stay in the report, and a made-up id is refused" {
     let all = judge(parse_facts("$COMMON\n$OWN".replace("restart_needed=no", "restart_needed=yes").replace("hsts=yes", "hsts=no")), false, "abc")
     accept(mut all, "updates.restart, clock")?
@@ -126,7 +133,7 @@ test "audit: accepted failures stay in the report, and a made-up id is refused" 
     let t = parse_target("app = \"shop\"\n[server]\nhost = \"h\"\n[web]\ndomain = \"d.com\"\n[audit]\naccept = \"clock\"\n", "x")?
     assert t.accept == "clock"
     for markdown in [false, true] {
-        let text = describe_audit(all, t, markdown)
+        let text = describe_audit(all, t, [], markdown)
         assert text.contains("updates.restart") && text.contains("Not checked") && text.contains("1 need fixing, 0 unknown, 1 accepted")
     }
     assert (try { accept(mut all, "clok")?; false } catch { Refused { why } => why.contains("clok") })
