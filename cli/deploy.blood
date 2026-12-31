@@ -19,9 +19,19 @@ pub struct Target {
     pub destination: str = "",
     @config.Config(key: "backup.keep_days")
     pub keep_days: u64 = 14,
+    /// The rest are set only for a server that already serves other sites from Docker: who logs in,
+    /// Caddy's container, the network it shares with the sites, and its folder of site files.
+    @config.Config(key: "shared.user")
+    pub user: str = "hemo",
+    @config.Config(key: "shared.caddy")
+    pub caddy: str = "",
+    @config.Config(key: "shared.network")
+    pub network: str = "",
+    @config.Config(key: "shared.sites")
+    pub sites: str = "",
 }
 
-priv const TARGET_KEYS: [str; 6] = ["app", "server.host", "server.ssh_port", "web.domain", "backup.destination", "backup.keep_days"]
+priv const TARGET_KEYS: [str; 10] = ["app", "server.host", "server.ssh_port", "web.domain", "backup.destination", "backup.keep_days", "shared.user", "shared.caddy", "shared.network", "shared.sites"]
 
 /// Whether `text` starts with a letter or digit and has only those and `extra` characters. These
 /// values reach other programs, so nothing that could mean something to a shell gets through.
@@ -49,6 +59,16 @@ pub fn parse_target(text: str, path: str) -> Target fails { Refused } {
     if !is_plain(target.domain, ".-") { fail Refused { why: "$path: web.domain must be a domain, without https://" } }
     if !target.destination.is_empty() && !is_plain(target.destination, ":/._-@") { fail Refused { why: "$path: backup.destination has characters hemo doesn't allow" } }
     if target.keep_days < 1 || target.keep_days > 3_650 { fail Refused { why: "$path: backup.keep_days must be from 1 to 3650" } }
+    let shared: u64 = 0
+    for k in ["shared.user", "shared.caddy", "shared.network", "shared.sites"] { if snapshot.contains(k) { shared += 1 } }
+    if shared != 0 {
+        if shared != 4 { fail Refused { why: "$path: [shared] needs user, caddy, network and sites" } }
+        for v in [target.user.clone(), target.caddy.clone(), target.network.clone()] {
+            if !is_plain(v, "._-") { fail Refused { why: "$path: `$v` in [shared] can't be a name" } }
+        }
+        if !target.sites.starts_with("/") || !is_plain(target.sites.replace("/", ""), "._-") { fail Refused { why: "$path: shared.sites must be a folder's full path on the server" } }
+        if !target.destination.is_empty() { fail Refused { why: "$path: backup.destination doesn't work with [shared] yet" } }
+    }
     target
 }
 
@@ -83,7 +103,7 @@ priv fn remote(t: Target, args: [str], terminal: bool = false) -> Vec<str> {
     let argv: Vec<str> = ["ssh"]
     for o in ssh_options() { argv.push(o.clone()) }
     if terminal { argv.push("-t") }
-    for a in ["-p", "${t.ssh_port}", "hemo@${t.host}", "sudo", "hemo-release", t.app.clone()] { argv.push(a.clone()) }
+    for a in ["-p", "${t.ssh_port}", "${t.user}@${t.host}", "sudo", "hemo-release", t.app.clone()] { argv.push(a.clone()) }
     for a in args { argv.push(a.clone()) }
     argv
 }
@@ -114,33 +134,59 @@ priv fn tools(installer: str) -> str needs { std.sys.Env, std.sys.Process, std.s
     std.path.join(std.sys.Env.var("HOME") ?? "", ".hemo/tools")
 }
 
+priv fn own_changes(t: Target, first_user: str) -> str {
+    """
+    This changes the server ${t.host}:
+
+      - creates the user `hemo`, with the SSH keys that can log in as `$first_user` now
+      - turns off SSH passwords and root login, and closes all ports except SSH, 80 and 443
+      - installs Caddy, Postgres and restic, and turns on automatic security updates
+      - creates the database `${t.app}`, and backs it up every night ${if t.destination.is_empty() { "ON THE SAME SERVER ONLY" } else { "to ${t.destination}" }}
+      - serves https://${t.domain}
+
+    Anyone who holds one of those SSH keys controls the server.
+    """.trim_end()
+}
+
+priv fn shared_changes(t: Target) -> str {
+    """
+    This adds an app to the server ${t.host}, logging in as `${t.user}`:
+
+      - adds ${t.sites}/hemo-${t.app}.caddy and reloads the Caddy container `${t.caddy}` once, which
+        can interrupt a request to any of its sites
+      - runs Postgres in the container hemo-${t.app}-db, and backs it up every night ON THE SAME SERVER ONLY
+      - adds /usr/local/sbin/hemo-release, /etc/hemo, /srv/${t.app} and /var/backups/hemo
+      - serves https://${t.domain}
+
+    It doesn't change the firewall, logins, packages or other sites.
+    """.trim_end()
+}
+
 pub fn setup(environment: str, first_user: str, check: bool) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Refused, std.sys.IoError, std.Malformed } {
     let t = open_target(environment)?
     if !is_plain(first_user, "_-") { fail Refused { why: "`$first_user` can't be a user name" } }
+    let shared = !t.caddy.is_empty()
     if !check {
+        std.sys.Stdio.write_out(if shared { shared_changes(t) } else { own_changes(t, first_user) })?
         std.sys.Stdio.write_out("""
-            This changes the server ${t.host}:
 
-              - creates the user `hemo`, with the SSH keys that can log in as `$first_user` now
-              - turns off SSH passwords and root login, and closes all ports except SSH, 80 and 443
-              - installs Caddy, Postgres and restic, and turns on automatic security updates
-              - creates the database `${t.app}`, and backs it up every night ${if t.destination.is_empty() { "ON THE SAME SERVER ONLY" } else { "to ${t.destination}" }}
-              - serves https://${t.domain}
 
-            Anyone who holds one of those SSH keys controls the server. hemo and Blood are experimental:
-            Blood's own documentation says not to use it in production.
+            hemo and Blood are experimental: Blood's own documentation says not to use it in production.
 
             Type yes to continue: 
             """.trim_end())?
+        std.sys.Stdio.write_out(" ")?
         let answer = std.bytes.Bytes.new()
         let _ = std.sys.Stdio.read_in(mut answer)?
         if (std.bytes.to_str(answer.view_of()) ?? "").trim() != "yes" { fail Refused { why: "nothing was changed" } }
     }
     let home = tools("install-ansible.sh")?
+    let playbook = if shared { "deploy/shared.yml" } else { "deploy/server.yml" }
+    let extra = if shared { "user=${t.user} caddy=${t.caddy} network=${t.network} sites=${t.sites}" } else { "destination=${t.destination} first_user=$first_user" }
     let argv: Vec<str> = [
         "env", "ANSIBLE_SSH_ARGS=${std.text.join(ssh_options(), " ")}", "ANSIBLE_NOCOWS=1", "ANSIBLE_PYTHON_INTERPRETER=/usr/bin/python3",
-        "$home/bin/ansible-playbook", "-i", "${t.host},", std.path.join(checkout()?, "deploy/server.yml"), "--diff",
-        "-e", "ansible_port=${t.ssh_port} app=${t.app} domain=${t.domain} keep_days=${t.keep_days} destination=${t.destination} first_user=$first_user",
+        "$home/bin/ansible-playbook", "-i", "${t.host},", std.path.join(checkout()?, playbook), "--diff",
+        "-e", "ansible_port=${t.ssh_port} app=${t.app} domain=${t.domain} keep_days=${t.keep_days} $extra",
     ]
     if check { argv.push("--check") }
     program(argv)
@@ -162,11 +208,12 @@ pub fn deploy(environment: str) -> u8 needs { std.sys.Clock, std.sys.Env, std.sy
 
     let id = "${timestamp()}-$commit"
     let upload = "upload-$id"
+    let folder = if t.user == "root" { "/root" } else { "/home/${t.user}" }
     let copy: Vec<str> = ["scp", "-q"]
     for o in ssh_options() { copy.push(o.clone()) }
-    for a in ["-P", "${t.ssh_port}", built.clone(), "hemo@${t.host}:$upload"] { copy.push(a.clone()) }
+    for a in ["-P", "${t.ssh_port}", built.clone(), "${t.user}@${t.host}:$upload"] { copy.push(a.clone()) }
     must(copy, "the upload failed; the previous release is still serving")?
-    let code = program(remote(t, ["deploy", id.clone(), sum, "/home/hemo/$upload"]))
+    let code = program(remote(t, ["deploy", id.clone(), sum, "$folder/$upload"]))
     if code != 0 { return code }
 
     if program(["curl", "-fsS", "-m", "15", "-o", "/dev/null", "https://${t.domain}/up"]) == 0 {

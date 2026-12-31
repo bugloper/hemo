@@ -52,6 +52,7 @@ The order is Identity, then observability steps O1 to O3, then deployment, then 
 | Request recording, `/metrics`, issues, `/hemo` dashboard | Tested, checked live, dashboard and metrics in CI |
 | Export to Grafana and Sentry, `hemo profile` | Not started |
 | Deploying to your own server: `setup`, `deploy`, `rollback`, `status`, `logs`, `secrets`, `backup` | Tested on Ubuntu 24.04, arm64 in a local VM and x64 in CI. Not tried: a public certificate, S3 backups |
+| Deploying beside other sites (`[shared]`) | Tested in a local arm64 VM; not in CI |
 | Creating servers (DigitalOcean first), security audit, several servers | Not started |
 | Phases 4 to 6 | Not started |
 
@@ -116,3 +117,10 @@ On a local Ubuntu 24.04 VM (arm64, 2 CPUs, 1.5 GB), with 12 connections sending 
 - **App killed:** it answered again within 2.5 seconds. **Server rebooted:** the app came back by itself.
 - **Backup:** restored from an encrypted restic repository, and counted.
 - **Time:** setup about 1:50, a deploy 51 seconds, with tests and a full build.
+
+Beside another site, on the same kind of VM with Docker and a shared Caddy:
+
+- **No request was lost on either site** in 50 seconds with a deploy, a rollback, a restart, three broken releases and a refused Caddy file: 21,158 to the other site and 13,708 to the app, 684 of them writes.
+- **A site file that claims the other site's domain** was refused and taken out again.
+- **Not changed by setup:** the other containers, SSH settings and packages. Docker added 4 firewall rules for the private network.
+- **Server rebooted:** both sites came back by themselves.

@@ -493,4 +493,11 @@ priv const SERVER: str = """
     # Keep that password somewhere else too: backups can't be read without it.
     # destination = "s3:s3.amazonaws.com/my-backups"
     keep_days = 14
+
+    # Only for a server that already serves other sites from Docker, behind one Caddy container.
+    # [shared]
+    # user = "root"                 # who logs in
+    # caddy = "caddy"               # Caddy's container
+    # network = "edge"              # the Docker network it shares with the sites
+    # sites = "/opt/proxy/sites"    # its folder of site files, on the server
     """

@@ -54,4 +54,9 @@ Made while building deployment, not reviewed:
 37. **Linux programs are built with Zig on your machine,** instead of in a Linux container as first proposed.
 38. **The `hemo` user can do everything on the server.** Setup needs that, and a second, weaker user for deploys would add little: a deploy already decides what code runs next to the database.
 39. **Restic makes the off-server copies.** It encrypts them, supports many kinds of storage, and gets security updates from Ubuntu.
-40. **One app per server** for now.
+40. **One app per server** for now, except on a shared one.
+
+Made while adding shared servers, approved as a plan:
+
+41. **Beside other sites, the app runs in Docker and joins the Caddy that is already there.** The alternative, a second web server, would fight over ports 80 and 443. The program is still the same native binary; it's mounted into a plain Ubuntu image, so nothing is built on the server.
+42. **Both kinds of server share one release script.** Only starting, stopping and reaching Postgres differ, so the order of a deploy and its failure handling can't drift apart.

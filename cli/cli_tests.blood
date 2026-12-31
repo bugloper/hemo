@@ -128,6 +128,13 @@ test "server settings: a generated file parses, and anything a shell could misre
     assert why_refused("$good[backup]\nkeep_days = 0\n").contains("keep_days")
     assert why_refused("$good[backup]\ndestinaton = \"s3:x\"\n").contains("doesn't know")
     assert why_refused("app = \"shop\"\n").contains("server.host")
+    let shared = "$good[shared]\nuser = \"root\"\ncaddy = \"caddy\"\nnetwork = \"edge\"\nsites = \"/opt/proxy/sites\"\n"
+    assert why_refused(shared) == ""
+    assert why_refused(shared.replace("network = \"edge\"\n", "")).contains("needs user, caddy, network and sites")
+    assert why_refused(shared.replace("\"edge\"", "\"edge;id\"")).contains("can't be a name")
+    assert why_refused(shared.replace("/opt/proxy", "/opt/pro xy")).contains("shared.sites")
+    assert why_refused(shared.replace("\"/opt", "\"opt")).contains("shared.sites")
+    assert why_refused("$shared[backup]\ndestination = \"s3:x\"\n").contains("doesn't work with [shared]")
 }
 
 test "server commands: words go to the server as they are, after its own options" {
@@ -135,6 +142,8 @@ test "server commands: words go to the server as they are, after its own options
     let argv = remote(t, ["rollback", "20260101000000-abc1234"])
     assert !argv.contains("-t") && remote(t, ["logs"], true).contains("-t")
     assert std.text.join(argv, " ").ends_with("-p 2222 hemo@h sudo hemo-release shop rollback 20260101000000-abc1234")
+    let shared = parse_target("app = \"shop\"\n[server]\nhost = \"h\"\n[web]\ndomain = \"d.com\"\n[shared]\nuser = \"root\"\ncaddy = \"c\"\nnetwork = \"n\"\nsites = \"/s\"\n", "x")?
+    assert std.text.join(remote(shared, ["status"]), " ").ends_with("-p 22 root@h sudo hemo-release shop status")
 }
 
 test "programs: their output is captured, and a failure is an error" {

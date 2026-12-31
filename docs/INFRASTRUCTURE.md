@@ -213,6 +213,7 @@ On the first connection hemo records the server's SSH host key in `infra/.state/
 - **The two slots are `127.0.0.2` and `127.0.0.3`,** both on port 3000, because Caddy's configuration can't take a port from a file.
 - **A release is the binary alone.** Its id is the time and the commit. There is no manifest or `--release` option yet; `hemo rollback ENV RELEASE` picks an older one.
 - **The public address is checked but never undoes a release,** because DNS or a first certificate may simply not be ready.
+- **A server can be shared with other sites** through `[shared]`. There, slots are containers and an existing Caddy container serves the app; see decisions 41 and 42.
 - **The configuration file has only what is used:** no `profile`, `provider` or `security` section yet.
 
 

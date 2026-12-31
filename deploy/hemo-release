@@ -7,7 +7,7 @@ umask 077
 app=$1 command=$2
 shift 2
 [[ $app =~ ^[a-z][a-z0-9_]*$ ]] || { echo "bad app name" >&2; exit 2; }
-home=/srv/$app env=/etc/hemo/$app.env backup_env=/etc/hemo/$app.backup.env address=/etc/caddy/hemo/$app.address
+home=/srv/$app env=/etc/hemo/$app.env backup_env=/etc/hemo/$app.backup.env
 
 # Output may go to a connection that is gone, which must not stop a deploy.
 trap '' HUP PIPE
@@ -22,18 +22,108 @@ die() {
 
 lock() { exec 9>"/run/hemo-$app.lock"; flock -n 9 || die "another deploy is running"; }
 lock_backup() { exec 8>"/run/hemo-$app-backup.lock"; flock -n 8 || die "a backup is running"; }
-# A release runs in one of two slots, 127.0.0.2 or 127.0.0.3, always on port 3000.
 active_slot() { cat "$home/active" 2>/dev/null || true; }
 release_on() { basename "$(readlink "$home/slots/$1" 2>/dev/null)" 2>/dev/null || true; }
 check_id() { [[ $1 =~ ^[0-9]{14}-[0-9a-f]{7,40}$ ]] || die "bad release id"; }
 
+# A release runs in one of two slots, always on port 3000. On its own server a slot is a systemd
+# service with its own loopback address.
+own_server() {
+    slots=(127.0.0.2 127.0.0.3)
+    address=/etc/caddy/hemo/$app.address
+    database_host=127.0.0.1
+
+    start_slot() {
+        systemctl reset-failed "$app@$1" 2>/dev/null || true
+        systemctl start "$app@$1"
+    }
+    stop_slot() { systemctl stop "$app@$1"; }
+    slot_address() { echo "$1"; }
+    slot_state() { systemctl is-active "$app@$1" || true; }
+    slot_restarts() { systemctl show -P NRestarts "$app@$1"; }
+    after_switch() { # new, old
+        systemctl enable -q "$app@$1"
+        [ -z "$2" ] || systemctl disable -q "$app@$2"
+    }
+    ready_through_caddy() { curl -fsS -m 5 -o /dev/null http://127.0.0.1:2080/ready; }
+    migrate() { # release id
+        systemd-run --quiet --pipe --wait --collect -p User="$app" -p EnvironmentFile="$env" -p Environment=HEMO_ENV=production \
+            -p NoNewPrivileges=yes -p ProtectSystem=strict -p ProtectHome=yes -p PrivateTmp=yes \
+            "$home/releases/$1/app" db migrate
+    }
+    as_postgres() { runuser -u postgres -- "$@"; }
+}
+
+# Beside other sites a slot is a container that only the shared Caddy container reaches, and
+# Postgres is a container that only this app reaches. Nothing here opens a port.
+shared_server() {
+    # Pinned, so that every server runs what was tested.
+    app_image=ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
+    postgres_image=postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
+    . "/etc/hemo/$app.shared" # CADDY, NETWORK, SITES
+    slots=("hemo-$app-1" "hemo-$app-2")
+    address=$SITES/hemo-$app.address
+    database_host=hemo-$app-db
+
+    app_container() { # docker command, release id, options and arguments
+        local verb=$1 id=$2 plain=/run/hemo-$app.env.$$ code=0
+        shift 2
+        # Docker takes values as they are, while systemd's file quotes them.
+        sed -E 's/^([A-Z0-9_]+)="(.*)"$/\1=\2/; s/\\(["\\])/\1/g' "$env" > "$plain"
+        # shellcheck disable=SC2086 # `run --rm` is two words
+        docker $verb --env-file "$plain" -e HEMO_ENV=production -e HOST=0.0.0.0 -e PORT=3000 \
+            -v "$home/releases/$id/app:/app:ro" --user 65534:65534 --read-only --tmpfs /tmp --cap-drop ALL \
+            --security-opt no-new-privileges --memory 512m --memory-swap 512m --cpus 1 --pids-limit 512 "$@" || code=$?
+        rm -f "$plain"
+        return "$code"
+    }
+    start_slot() {
+        docker rm -f "$1" >/dev/null 2>&1 || true
+        app_container create "$(release_on "$1")" --name "$1" --network "$NETWORK" --restart unless-stopped --stop-timeout 30 \
+            --log-driver journald --log-opt "tag=$app-$1" "$app_image" /app >/dev/null
+        docker network connect "hemo-$app" "$1"
+        docker start "$1" >/dev/null
+    }
+    stop_slot() {
+        docker stop "$1" >/dev/null 2>&1 || true
+        docker rm -f "$1" >/dev/null 2>&1 || true
+    }
+    slot_address() { docker inspect -f "{{(index .NetworkSettings.Networks \"$NETWORK\").IPAddress}}" "$1"; }
+    slot_state() { docker inspect -f '{{.State.Status}}' "$1" 2>/dev/null || echo missing; }
+    slot_restarts() { docker inspect -f '{{.RestartCount}}' "$1"; }
+    after_switch() { :; }
+    ready_through_caddy() {
+        docker exec "$CADDY" wget -q -T 5 -O /dev/null --header "Host: hemo-$app.localhost" http://127.0.0.1:2080/ready
+    }
+    migrate() { app_container "run --rm" "$1" --network "hemo-$app" "$app_image" /app db migrate; }
+    as_postgres() { docker exec -i -u postgres "hemo-$app-db" "$@"; }
+
+    create_containers() {
+        docker network inspect "hemo-$app" >/dev/null 2>&1 || docker network create --internal "hemo-$app" >/dev/null
+        docker pull -q "$app_image" >/dev/null
+        if ! docker inspect "hemo-$app-db" >/dev/null 2>&1; then
+            # Only its own superuser has this password, and hemo never uses it over the network.
+            POSTGRES_PASSWORD=$(openssl rand -hex 24) docker run -d --quiet --name "hemo-$app-db" --network "hemo-$app" \
+                -e POSTGRES_PASSWORD -v "hemo-$app-db:/var/lib/postgresql" --restart unless-stopped --stop-timeout 60 \
+                --memory 512m --memory-swap 512m --cpus 1 --log-driver journald --log-opt "tag=hemo-$app-db" "$postgres_image" >/dev/null
+        fi
+        # It listens on the network only once its first start is complete.
+        for _ in $(seq 60); do
+            as_postgres pg_isready -q -h 127.0.0.1 2>/dev/null && return
+            sleep 1
+        done
+        die "Postgres did not start"
+    }
+}
+if [ -e "/etc/hemo/$app.shared" ]; then shared_server; else own_server; fi
+
 wait_until_ready() { # slot
     local good=0
     for _ in $(seq 60); do
-        if curl -fsS -m 2 -o /dev/null "http://$1:3000/ready" 2>/dev/null; then good=$((good + 1)); else good=0; fi
+        if curl -fsS -m 2 -o /dev/null "http://$(slot_address "$1"):3000/ready" 2>/dev/null; then good=$((good + 1)); else good=0; fi
         [ "$good" -ge 3 ] && return 0
         # Restarted already: it crashes on start, so waiting longer won't help.
-        [ "$(systemctl show -P NRestarts "$app@$1")" -gt 1 ] && return 1
+        [ "$(slot_restarts "$1")" -gt 1 ] && return 1
         sleep 0.5
     done
     return 1
@@ -49,37 +139,35 @@ send_traffic_to() { # slot
 activate() { # release id
     local id=$1 old new began
     old=$(active_slot)
-    new=127.0.0.2; [ "$old" = 127.0.0.2 ] && new=127.0.0.3
-    systemctl stop "$app@$new"
-    systemctl reset-failed "$app@$new" 2>/dev/null || true
+    new=${slots[0]}; [ "$old" = "$new" ] && new=${slots[1]}
+    stop_slot "$new"
     ln -sfn "$home/releases/$id" "$home/slots/$new"
     say "starting $id on $new"
     began=$(date +%s)
-    systemctl start "$app@$new"
+    start_slot "$new"
     if ! wait_until_ready "$new"; then
-        systemctl stop "$app@$new"
+        stop_slot "$new"
         say "its last output:"
         journalctl -t "$app-$new" --since "@$began" -n 15 -o cat --no-pager 2>/dev/null || true
         die "$id did not become ready; the previous release is still serving"
     fi
 
     send_traffic_to "$new"
-    if ! curl -fsS -m 5 -o /dev/null http://127.0.0.1:2080/ready; then
+    if ! ready_through_caddy; then
         [ -z "$old" ] || send_traffic_to "$old"
-        systemctl stop "$app@$new"
+        stop_slot "$new"
         die "the web server could not switch to $id; the previous release is still serving"
     fi
     fresh=
     echo "$new" > "$home/active"
-    systemctl enable -q "$app@$new"
+    after_switch "$new" "$old"
     echo "$(date -u +%FT%TZ) $id" >> "$home/history"
     say "serving $id"
 
     if [ -n "$old" ]; then
-        systemctl disable -q "$app@$old"
         # Requests Caddy already sent to the old release; stopping it then drains the rest.
         sleep 2
-        systemctl stop "$app@$old"
+        stop_slot "$old"
     fi
     remove_old
 }
@@ -118,17 +206,38 @@ in_restic() {
 case $command in
     init)
         touch "$env" "$backup_env"
+        [ ! -e "/etc/hemo/$app.shared" ] || create_containers
         if ! grep -q '^DATABASE_URL=' "$env"; then
             password=$(openssl rand -hex 24)
-            runuser -u postgres -- psql -qX -v ON_ERROR_STOP=1 <<SQL
+            as_postgres psql -qX -v ON_ERROR_STOP=1 <<SQL
 SELECT 'CREATE ROLE "$app" LOGIN' WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '$app') \gexec
 ALTER ROLE "$app" PASSWORD '$password';
 SELECT 'CREATE DATABASE "$app" OWNER "$app"' WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = '$app') \gexec
 REVOKE CONNECT ON DATABASE "$app" FROM PUBLIC;
 SQL
-            set_line "$env" DATABASE_URL "postgres://$app:$password@127.0.0.1:5432/$app?sslmode=disable"
+            set_line "$env" DATABASE_URL "postgres://$app:$password@$database_host:5432/$app?sslmode=disable"
             say "created the database"
         fi
+        ;;
+    site) # Adds this app to the shared Caddy. Every other site there depends on this leaving a working file.
+        site=$SITES/hemo-$app.caddy
+        inside=$(docker inspect -f "{{range .Mounts}}{{if eq .Source \"$SITES\"}}{{.Destination}}{{end}}{{end}}" "$CADDY")
+        [ -n "$inside" ] || die "the container $CADDY doesn't mount $SITES"
+        in_caddy() { docker exec "$CADDY" caddy "$@" --config /etc/caddy/Caddyfile --adapter caddyfile; }
+        [ -e "$address" ] || send_traffic_to "${slots[0]}"
+        old=$(mktemp) new=$(mktemp)
+        trap 'rm -f "$old" "$new"' EXIT
+        sed "s|SITES|$inside|" "/etc/hemo/$app.caddy" > "$new"
+        cmp -s "$new" "$site" && exit 0
+        in_caddy validate >/dev/null 2>&1 || die "Caddy's settings are already broken, so nothing was changed"
+        had=; [ ! -e "$site" ] || { cp "$site" "$old"; had=yes; }
+        install -m 644 "$new" "$site"
+        if ! out=$(in_caddy validate 2>&1 && in_caddy reload 2>&1); then
+            if [ -n "$had" ]; then install -m 644 "$old" "$site"; else rm -f "$site"; fi
+            echo "$out" | tail -n 3 >&2
+            die "Caddy refused the new site, so it was taken out again; the other sites are not affected"
+        fi
+        say "loaded the site"
         ;;
     system)
         case $(uname -m) in
@@ -157,9 +266,7 @@ SQL
         fi
         rm -f "$upload"
         say "migrating the database"
-        systemd-run --quiet --pipe --wait --collect -p User="$app" -p EnvironmentFile="$env" -p Environment=HEMO_ENV=production \
-            -p NoNewPrivileges=yes -p ProtectSystem=strict -p ProtectHome=yes -p PrivateTmp=yes \
-            "$home/releases/$id/app" db migrate || die "the migration failed; the previous release is still serving"
+        migrate "$id" || die "the migration failed; the previous release is still serving"
         activate "$id"
         ;;
     rollback) # [id]
@@ -183,17 +290,17 @@ SQL
         slot=$(active_slot)
         [ -n "$slot" ] || { echo "nothing is deployed"; exit 0; }
         echo "serving   $(release_on "$slot")"
-        echo "service   $(systemctl is-active "$app@$slot" || true), restarted $(systemctl show -P NRestarts "$app@$slot") times"
-        echo "ready     $(curl -fsS -m 3 -o /dev/null "http://$slot:3000/ready" 2>/dev/null && echo yes || echo no)"
+        echo "service   $(slot_state "$slot"), restarted $(slot_restarts "$slot") times"
+        echo "ready     $(curl -fsS -m 3 -o /dev/null "http://$(slot_address "$slot"):3000/ready" 2>/dev/null && echo yes || echo no)"
         dump=$(latest_dump)
-        echo "backup    ${dump:+$(date -u -r "$dump" +%FT%TZ)}${dump:-none yet}"
+        echo "backup    $([ -n "$dump" ] && date -u -r "$dump" +%FT%TZ || echo none yet)"
         echo "disk      $(df --output=pcent / | tail -n 1 | tr -d ' ') used"
         echo "releases  (newest last)"
         ls -1 "$home/releases" | sed 's/^/          /'
         ;;
     logs) # [-f]
-        if [ "${1:-}" = -f ]; then trap - HUP PIPE; exec journalctl -t "$app-127.0.0.2" -t "$app-127.0.0.3" -n 50 -o cat -f; fi
-        journalctl -t "$app-127.0.0.2" -t "$app-127.0.0.3" -n 200 -o cat --no-pager
+        if [ "${1:-}" = -f ]; then trap - HUP PIPE; exec journalctl -t "$app-${slots[0]}" -t "$app-${slots[1]}" -n 50 -o cat -f; fi
+        journalctl -t "$app-${slots[0]}" -t "$app-${slots[1]}" -n 200 -o cat --no-pager
         ;;
     secret-set) # app|backup, name
         [[ $2 =~ ^[A-Z][A-Z0-9_]*$ ]] || die "a name has only capital letters, digits and _"
@@ -210,7 +317,7 @@ SQL
         lock_backup
         . "/etc/hemo/$app.backup.conf"
         file=/var/backups/hemo/$app-$(date -u +%Y%m%d%H%M%S).dump
-        runuser -u postgres -- pg_dump -Fc "$app" > "$file.part"
+        as_postgres pg_dump -Fc "$app" > "$file.part"
         mv "$file.part" "$file"
         find /var/backups/hemo -name "$app-*.dump" -mtime "+$KEEP_DAYS" -delete
         say "saved $file"
@@ -225,7 +332,7 @@ SQL
         . "/etc/hemo/$app.backup.conf"
         work=$(mktemp -d)
         check=${app}_backup_check
-        trap 'rm -rf "$work"; runuser -u postgres -- dropdb --if-exists "$check" 2>/dev/null' EXIT
+        trap 'rm -rf "$work"; as_postgres dropdb --if-exists "$check" 2>/dev/null' EXIT
         if [ -n "$RESTIC_REPOSITORY" ]; then
             in_restic restore latest --quiet --tag "$app" --target "$work"
             dump=$(find "$work" -name '*.dump' | head -n 1)
@@ -233,11 +340,11 @@ SQL
             dump=$(latest_dump)
         fi
         [ -n "$dump" ] || die "there is no backup yet"
-        runuser -u postgres -- dropdb --if-exists "$check" 2>/dev/null
-        runuser -u postgres -- createdb "$check"
-        runuser -u postgres -- pg_restore --no-owner --exit-on-error -d "$check" < "$dump"
+        as_postgres dropdb --if-exists "$check" 2>/dev/null
+        as_postgres createdb "$check"
+        as_postgres pg_restore --no-owner --exit-on-error -d "$check" < "$dump"
         say "restored $(basename "$dump") into a temporary database:"
-        runuser -u postgres -- psql -qAtX -F ' rows in ' -d "$check" <<'SQL'
+        as_postgres psql -qAtX -F ' rows in ' -d "$check" <<'SQL'
 SELECT format('SELECT count(*), %L FROM %I.%I', relname, schemaname, relname) FROM pg_stat_user_tables ORDER BY relname \gexec
 SQL
         ;;

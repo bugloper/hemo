@@ -164,7 +164,7 @@ Read from the environment, then `.env`, then these defaults:
 
 ## Deploying
 
-You need a server with Ubuntu 24.04 that your SSH key can log in to, and a domain that points to it. One server runs one app.
+You need a server with Ubuntu 24.04 that your SSH key can log in to, and a domain that points to it. Setup takes over the whole server for one app, so use an empty one. If the server already has other sites, see [below](#beside-other-sites).
 
 ```sh
 hemo generate server production 203.0.113.10 example.com    # writes infra/production.toml
@@ -188,6 +188,37 @@ hemo deploy production
 The first run downloads Ansible and Zig into `~/.hemo/tools`, about 520 MB. x64 servers need a processor with AVX2 (most since 2013).
 
 Whoever has an SSH key for the `hemo` user has full control of the server. A basic setup like this doesn't make a server secure, and Blood's own documentation says not to use it in production yet.
+
+### Beside other sites
+
+If a server already serves sites from Docker behind one Caddy container, hemo can add an app without taking the server over. Add this to `infra/production.toml` before `hemo setup`:
+
+```toml
+[shared]
+user = "root"                 # who logs in
+caddy = "caddy"               # Caddy's container
+network = "edge"              # the Docker network it shares with the sites
+sites = "/opt/proxy/sites"    # its folder of site files, imported by /etc/caddy/Caddyfile
+```
+
+The app and its Postgres then run in containers, each limited to 512 MB and one processor, and neither opens a port. The commands are the same. hemo adds one file to Caddy's folder and takes it out again if Caddy refuses it.
+
+- **Setup reloads Caddy once,** which can interrupt a request to any site on the server. Deploys don't reload it.
+- **Logins, packages and your firewall rules stay as they are.** Docker adds a few rules of its own for the app's private network.
+- **Other containers on the same network can reach the app directly,** as they can each other. Only the app can reach its database.
+- **Backups stay on the server.** `backup.destination` doesn't work here yet.
+- **The Ubuntu and Postgres images are pinned,** so they get security updates only when hemo changes the pinned version.
+
+To remove an app called `shop`, and its data for good:
+
+```sh
+rm /opt/proxy/sites/hemo-shop.*
+docker exec caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile
+systemctl disable --now hemo-shop-backup.timer && rm /etc/systemd/system/hemo-shop-backup.*
+docker rm -f hemo-shop-1 hemo-shop-2 hemo-shop-db
+docker network rm hemo-shop && docker volume rm hemo-shop-db
+rm -r /srv/shop /etc/hemo/shop.* /var/backups/hemo/shop-*
+```
 
 ## Running a build
 

@@ -17,5 +17,6 @@
 - State-changing requests from other sites are refused with 403.
 - `hemo.Error.TooMany` (429).
 - Deployment to an Ubuntu 24.04 server: `hemo setup`, `deploy`, `rollback`, `restart`, `status`, `logs`, `secrets` and `backup`.
+- `[shared]` in `infra/ENV.toml` adds an app to a server that already serves other sites from Docker behind Caddy.
 - Built-in observability: `/hemo` dashboard, issues, `/metrics` and `HEMO_OBSERVE_TOKEN`. Run `hemo db migrate` to create its tables.
 - `hemo new`, `generate controller`, `server`, `routes` and `test`.

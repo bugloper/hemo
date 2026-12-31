@@ -1,0 +1,77 @@
+# Adds one hemo app to a server that already serves other sites through Caddy in Docker. It changes
+# no firewall rule, login, package or other site. Running it again changes nothing.
+# `hemo setup` runs it and passes: app, domain, keep_days, user, caddy, network, sites.
+
+- name: Add the app beside the other sites
+  hosts: all
+  gather_facts: false
+  remote_user: "{{ user }}"
+  become: true
+  tasks:
+    - name: Find the shared Caddy
+      ansible.builtin.command: docker inspect -f {{ '{{.State.Running}}' | quote }} {{ caddy }}
+      register: running
+      changed_when: false
+      check_mode: false
+      failed_when: running.stdout != "true"
+    - name: Find the network it shares with the sites
+      ansible.builtin.command: "docker network inspect {{ network }}"
+      changed_when: false
+      check_mode: false
+    - name: Create folders
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "{{ item.mode }}"
+      loop:
+        - { path: "/srv/{{ app }}/releases", mode: "0755" }
+        - { path: "/srv/{{ app }}/slots", mode: "0755" }
+        - { path: /etc/hemo, mode: "0700" }
+        - { path: /var/backups/hemo, mode: "0700" }
+    - name: Install the release tool
+      ansible.builtin.copy:
+        src: hemo-release
+        dest: /usr/local/sbin/hemo-release
+        mode: "0755"
+    - name: Save the settings
+      ansible.builtin.copy:
+        content: "{{ item.content }}"
+        dest: "/etc/hemo/{{ app }}.{{ item.name }}"
+        mode: "0600"
+      loop:
+        - { name: shared, content: "CADDY={{ caddy }}\nNETWORK={{ network }}\nSITES={{ sites }}\n" }
+        - { name: backup.conf, content: "KEEP_DAYS={{ keep_days }}\nRESTIC_REPOSITORY=\n" }
+    - name: Create the database and its password
+      ansible.builtin.command: "hemo-release {{ app }} init"
+      register: init
+      changed_when: "'created' in init.stdout"
+
+    - name: Describe the nightly backup
+      ansible.builtin.template:
+        src: "backup.{{ item }}"
+        dest: "/etc/systemd/system/hemo-{{ app }}-backup.{{ item }}"
+        mode: "0644"
+      loop: [service, timer]
+      register: units
+    - name: Read the new descriptions
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+      when: units.changed
+    - name: Back up every night
+      ansible.builtin.systemd_service:
+        name: "hemo-{{ app }}-backup.timer"
+        enabled: true
+        state: started
+      when: not ansible_check_mode or not units.changed
+
+    - name: Describe the site
+      ansible.builtin.template:
+        src: shared.caddy
+        dest: "/etc/hemo/{{ app }}.caddy"
+        mode: "0600"
+    - name: Add the site to the shared Caddy
+      ansible.builtin.command: "hemo-release {{ app }} site"
+      register: site
+      changed_when: "'loaded' in site.stdout"
