@@ -99,7 +99,7 @@ test "auth is mounted, reads the session cookie, and a second one changes nothin
         seed_app()?
         let _ = new_auth()?
         let app = std.sys.Fs.read_text("app/app.blood")?
-        assert app.contains("Account.Live,") && app.contains("hemo.Identity.Session(hemo.session_token(context, req)),")
+        assert app.contains("Account.Live,") && app.contains("hemo.Identity.Of(hemo.credentials(context, req)),")
         assert (try { new_auth()?; false } catch { Refused { .. } => true, _ => false })
         assert std.sys.Fs.read_text("app/app.blood")? == app
     }

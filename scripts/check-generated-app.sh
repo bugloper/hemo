@@ -27,7 +27,7 @@ blood check --all-errors
 "$hemo" test
 blood build --release -o bin/smoke
 
-./bin/smoke &
+./bin/smoke >server.log 2>&1 &
 server=$!
 for _ in 1 2 3 4 5 6 7 8 9 10; do
     if curl -fs "http://127.0.0.1:$PORT/ready" >/dev/null; then break; fi
@@ -38,9 +38,14 @@ curl -fsS -H 'content-type: application/json' -d '{"title":"Hi","body":null}' "h
 curl -fsS -o /dev/null -c cookies -H 'content-type: application/json' -d '{"email":"a@example.com","password":"a long password"}' "http://127.0.0.1:$PORT/account"
 curl -fsS -b cookies "http://127.0.0.1:$PORT/account"; echo
 sleep 3
+# A job worker "sent" the verification email. In development that means the log, link included.
+link=$(grep -o '/account/verify?token=[0-9a-f]*' server.log | head -1)
+curl -fsS "http://127.0.0.1:$PORT$link" | grep -q '<form method="post">'
+curl -fsS -X POST "http://127.0.0.1:$PORT$link"; echo
+curl -fsS -b cookies "http://127.0.0.1:$PORT/account" | grep -q '"verified":true'
 curl -fsS "http://127.0.0.1:$PORT/hemo" | grep -q "POST /account"
 curl -fsS "http://127.0.0.1:$PORT/metrics" | grep -q '^hemo_queries_total{method="POST",route="/posts"} 1$'
 kill -TERM "$server"
-wait "$server"
+wait "$server" || { cat server.log; exit 1; }
 server=
 echo "generated app: ok"

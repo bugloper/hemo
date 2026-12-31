@@ -8,8 +8,9 @@ priv const PACKAGE: str = r#"Package {
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     deps: [
         Dep { name: "hemo", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
-        // C code: AWS-LC and Argon2, for hashing passwords.
+        // C code: AWS-LC and Argon2, for hashing passwords and for encrypted connections.
         Dep { name: "crypto.awslc", source: .Blood, allow_ffi: true }
+        Dep { name: "tls.awslc", source: .Blood, allow_ffi: true, caps: [.Fs, .Random] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "sql", source: .Blood, caps: [.Clock] }
     ]
@@ -19,10 +20,6 @@ priv const PACKAGE: str = r#"Package {
 priv const WORKSPACE: str = r#"Workspace {
     members: [".", "vendor/hemo"]
     toolchain: "0.0.28"
-    grants: [
-        Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }
-        Grant { via: ["http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
-    ]
 }
 "#
 
@@ -74,6 +71,19 @@ pub layer Application: hemo.App needs { hemo.Database, hemo.Secrets } {
             Routes.Http.App,
         } { http.App.handle(mut req) }
     }
+
+    /// Does the work that `hemo.enqueue` saved for after the response.
+    fn perform(job: hemo.Job) fails { hemo.Error } {
+        provide { hemo.Current.Of(job.context()), hemo.Db } {
+            match job.name {
+                // hemo:job
+                _ => fail .NotFound,
+            }
+        }
+    }
+
+    /// Jobs to enqueue at set times, in UTC: `hemo.Schedule { name: "report", cron: "0 3 * * *" }`.
+    fn schedules() -> Vec<hemo.Schedule> { [] }
 }
 "#
 
@@ -156,6 +166,14 @@ HEMO_DB_POOL=8
 HEMO_DB_TIMEOUT_MS=5000
 # Password for /hemo and /metrics. They are closed in production without one.
 # HEMO_OBSERVE_TOKEN=
+
+# Threads that run jobs. 0 runs none in this process.
+HEMO_JOB_WORKERS=2
+# Where people reach the app, for links in emails.
+APP_URL=http://127.0.0.1:3000
+# Without SMTP_URL, development writes emails to the log, and production can't send any.
+# SMTP_URL=smtps://user:password@smtp.example.com:465
+# MAIL_FROM=app@example.com
 "#
 
 priv const GITIGNORE: str = ".blood/\n.env\n/bin/\n/infra/.state/\n"
@@ -306,6 +324,10 @@ pub struct User {
     pub id: i64,
     pub email: str,
     pub password_hash: str,
+    /// `member` or `admin`.
+    pub role: str,
+    /// When its owner opened a link sent to `email`.
+    @sql.Table(sql_type: "TIMESTAMPTZ") pub verified_at: Option<hemo.Time>,
     @sql.Table(sql_type: "TIMESTAMPTZ") pub created_at: hemo.Time,
     @sql.Table(sql_type: "TIMESTAMPTZ") pub updated_at: hemo.Time,
 }
@@ -318,9 +340,30 @@ pub struct NewPassword { pub password_hash: str }
 
 /// What clients see of an account.
 @derive(std.Json)
-pub struct Profile { pub id: i64, pub email: str }
+pub struct Profile { pub id: i64, pub email: str, pub role: str, pub verified: bool }
 
-pub fn User.profile(u: User) -> Profile { Profile { id: u.id, email: u.email.clone() } }
+pub fn User.profile(u: User) -> Profile { Profile { id: u.id, email: u.email.clone(), role: u.role.clone(), verified: u.verified_at is .Some(_) } }
+
+pub fn User.is_admin(u: User) -> bool { u.role == "admin" }
+
+pub fn user_by_email(email: str) -> Option<User> needs { sql.Db } fails { hemo.Error } { hemo.all<User>().where(User.c().email, normal_email(email)).first()? }
+
+/// The signed-in user, or 401.
+pub fn current_user() -> User needs { sql.Db, hemo.Identity } fails { hemo.Error } { hemo.find<User, i64>(hemo.require_user()?)? }
+
+/// The signed-in user if their email address is verified, or 403.
+pub fn require_verified() -> User needs { sql.Db, hemo.Identity } fails { hemo.Error } {
+    let user = current_user()?
+    hemo.authorize(user.verified_at is .Some(_))?
+    user
+}
+
+/// The signed-in user if they are an admin, or 403.
+pub fn require_admin() -> User needs { sql.Db, hemo.Identity } fails { hemo.Error } {
+    let user = current_user()?
+    hemo.authorize(user.is_admin())?
+    user
+}
 
 /// What someone types to sign up or log in.
 @derive(std.Json)
@@ -328,6 +371,21 @@ pub struct Credentials { pub email: str, pub password: str }
 
 @derive(std.Json)
 pub struct PasswordChange { pub current: str, pub password: str }
+
+@derive(std.Json)
+pub struct EmailAddress { pub email: str }
+
+/// What the page behind a reset link sends.
+@derive(http.Query)
+pub struct ResetForm { pub password: str }
+
+/// `days` until it stops working; 0 is never.
+@derive(std.Json)
+pub struct NewToken { pub name: str, pub can_write: bool, pub days: i64 }
+
+/// The only time the token is shown.
+@derive(std.Json)
+pub struct TokenOnce { pub token: str }
 
 /// One spelling per address, so `Ada@x.com ` and `ada@x.com` are the same account.
 pub fn normal_email(raw: str) -> str { std.text.lower(raw.trim()) }
@@ -348,6 +406,18 @@ impl hemo.Validate for Credentials {
 
 impl hemo.Validate for PasswordChange {
     fn validate(input: Self, mut errors: hemo.Errors) { check_password(mut errors, input.password) }
+}
+
+impl hemo.Validate for ResetForm {
+    fn validate(input: Self, mut errors: hemo.Errors) { check_password(mut errors, input.password) }
+}
+
+impl hemo.Validate for NewToken {
+    fn validate(input: Self, mut errors: hemo.Errors) {
+        errors.present("name", input.name)
+        errors.max_bytes("name", input.name, 100)
+        errors.check("days", input.days >= 0 && input.days <= 3650, "must be 0 to 3650")
+    }
 }
 "#
 
@@ -374,22 +444,86 @@ pub service Account {
     @http.put(path: "/password", body_plan: .Worker)
     @http.body(input)
     fn change_password(input: PasswordChange) -> http.Response fails { hemo.Error, http.Answered }
+
+    /// Sends the verification email again.
+    @http.post(path: "/verification", body_plan: .Worker)
+    fn send_verification() -> http.Response fails { hemo.Error }
+
+    /// Opening a link changes nothing, because mail scanners open links too. The button does.
+    @http.get(path: "/verify", body_plan: .Worker)
+    fn verify_page() -> http.Response
+    @http.post(path: "/verify", body_plan: .Worker)
+    @http.query_params(token: "token")
+    fn verify(token: str) -> http.Response fails { hemo.Error }
+
+    /// Emails a reset link if the address has an account. The answer is the same if it hasn't.
+    @http.post(path: "/forgotten", body_plan: .Worker)
+    @http.body(input)
+    fn forgotten(input: EmailAddress) -> http.Response fails { hemo.Error }
+
+    @http.get(path: "/reset", body_plan: .Worker)
+    fn reset_page() -> http.Response
+    @http.post(path: "/reset", body_plan: .Worker)
+    @http.query_params(token: "token")
+    @http.form(input)
+    fn reset(token: str, input: ResetForm) -> http.Response fails { hemo.Error, http.Answered }
+
+    @http.get(path: "/tokens", body_plan: .Worker)
+    fn tokens() -> Vec<hemo.ApiToken> fails { hemo.Error }
+    @http.post(path: "/tokens", body_plan: .Worker)
+    @http.body(input)
+    fn create_token(input: NewToken) -> http.Response fails { hemo.Error, http.Answered }
+    @http.delete(path: "/tokens/{id}", body_plan: .Worker)
+    fn delete_token(id: i64) -> http.Response fails { hemo.Error }
+}
+
+priv const VERIFY_PAGE: str = """
+    <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+    <title>Verify your email address</title><h1>Verify your email address</h1>
+    <form method="post"><button>Verify</button></form></html>
+    """
+
+priv const RESET_PAGE: str = """
+    <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+    <title>Choose a new password</title><h1>Choose a new password</h1>
+    <form method="post"><label>New password, at least 12 characters
+    <input type="password" name="password" autocomplete="new-password" minlength="12" required></label>
+    <button>Save</button></form></html>
+    """
+
+/// The pages' forms post to the page's own address, so they carry its token.
+priv fn page(html: str) -> http.Response { http.Response.text(200, html.clone()).with_content_type("text/html; charset=utf-8").with_header("Cache-Control", "no-store").with_header("Referrer-Policy", "no-referrer") }
+
+priv fn mail_verification(user: User) needs { sql.Db, hemo.Secrets, hemo.Current } fails { hemo.Error } {
+    let token = hemo.create_link("verify", user.email, 60 * 24)?
+    let link = hemo.Current.link("/account/verify?token=$token")
+    hemo.deliver(hemo.Message { to: user.email.clone(), subject: "Verify your email address", text: "Open this link within a day to verify your address:\n\n$link\n\nIf you didn't sign up, ignore this email." })?
+}
+
+/// The job behind `forgotten`. Looking the account up here, not in the request, keeps the time
+/// the request takes from revealing whether there is one.
+pub fn mail_reset(email: str) needs { sql.Db, hemo.Secrets, hemo.Current } fails { hemo.Error } {
+    let .Some(user) = user_by_email(email)? else { return }
+    let token = hemo.create_link("reset", user.email, 60)?
+    let link = hemo.Current.link("/account/reset?token=$token")
+    hemo.deliver(hemo.Message { to: user.email.clone(), subject: "Choose a new password", text: "Open this link within an hour to choose a new password:\n\n$link\n\nIf you didn't ask for this, ignore this email; your password stays the same." })?
 }
 
 pub layer Account.Live: Account needs { sql.Db, hemo.Secrets, hemo.Identity, hemo.Current } {
-    fn show() -> Profile fails { hemo.Error } { hemo.find<User, i64>(hemo.require_user()?)?.profile() }
+    fn show() -> Profile fails { hemo.Error } { current_user()?.profile() }
 
     fn sign_up(input: Credentials) -> http.Response fails { hemo.Error, http.Answered } {
         hemo.check(input)?
         let password_hash = hemo.Secrets.hash_password(input.password)?
         let user = hemo.create<User, NewUser>(NewUser { email: normal_email(input.email), password_hash })?
+        mail_verification(user)?
         hemo.sign_in(user.id, http.Response.json(201, user.profile()))?
     }
 
     fn log_in(input: Credentials) -> http.Response fails { hemo.Error } {
         let email = normal_email(input.email)
         hemo.count_attempt(email)?
-        let user = hemo.all<User>().where(User.c().email, email).first()?
+        let user = user_by_email(email)?
         let stored: Option<str> = match user { .Some(u) => .Some(u.password_hash.clone()), .None => .None }
         // Checked even when there is no such user, so both answers take the same time.
         let matches = hemo.Secrets.verify_password(input.password, stored)?
@@ -402,7 +536,7 @@ pub layer Account.Live: Account needs { sql.Db, hemo.Secrets, hemo.Identity, hem
     fn log_out() -> http.Response fails { hemo.Error } { hemo.sign_out(http.Response.status(204))? }
 
     fn change_password(input: PasswordChange) -> http.Response fails { hemo.Error, http.Answered } {
-        let user = hemo.find<User, i64>(hemo.require_user()?)?
+        let user = hemo.find<User, i64>(hemo.require_in_person()?)?
         hemo.check(input)?
         hemo.count_attempt(user.email)?
         if !hemo.Secrets.verify_password(input.current, .Some(user.password_hash.clone()))? { fail hemo.Error.Forbidden }
@@ -411,6 +545,57 @@ pub layer Account.Live: Account needs { sql.Db, hemo.Secrets, hemo.Identity, hem
         let _ = hemo.update<User, i64, NewPassword>(user.id, NewPassword { password_hash })?
         hemo.sign_out_everywhere(user.id)?
         hemo.sign_in(user.id, http.Response.status(204))?
+    }
+
+    fn send_verification() -> http.Response fails { hemo.Error } {
+        let user = hemo.find<User, i64>(hemo.require_in_person()?)?
+        hemo.count_attempt("verification ${user.email}", 5)?
+        if user.verified_at is .None { mail_verification(user)? }
+        http.Response.status(202)
+    }
+
+    fn verify_page() -> http.Response { page(VERIFY_PAGE) }
+
+    fn verify(token: str) -> http.Response fails { hemo.Error } {
+        let .Some(email) = hemo.use_link("verify", token)? else { fail .NotFound }
+        let _ = sql"UPDATE users SET verified_at = coalesce(verified_at, now()) WHERE email = $email".exec() catch { e => fail hemo.Error.from_sql(e) }
+        http.Response.text(200, "Your email address is verified.")
+    }
+
+    fn forgotten(input: EmailAddress) -> http.Response fails { hemo.Error } {
+        let email = normal_email(input.email)
+        hemo.count_attempt("reset $email", 5)?
+        hemo.enqueue("account.reset", email)?
+        http.Response.status(202)
+    }
+
+    fn reset_page() -> http.Response { page(RESET_PAGE) }
+
+    fn reset(token: str, input: ResetForm) -> http.Response fails { hemo.Error, http.Answered } {
+        hemo.check(input)?
+        let .Some(email) = hemo.use_link("reset", token)? else { fail hemo.Error.NotFound }
+        let .Some(user) = user_by_email(email)? else { fail hemo.Error.NotFound }
+        let password_hash = hemo.Secrets.hash_password(input.password)?
+        // The link proves who owns the address, so whoever else had a way in loses it.
+        let _ = sql"UPDATE users SET password_hash = $password_hash, verified_at = coalesce(verified_at, now()), updated_at = now() WHERE id = ${user.id}".exec() catch { e => fail hemo.Error.from_sql(e) }
+        hemo.sign_out_everywhere(user.id)?
+        hemo.revoke_api_tokens(user.id)?
+        hemo.clear_attempts(user.email)?
+        http.Response.text(200, "Your password is changed. You can log in with it now.")
+    }
+
+    fn tokens() -> Vec<hemo.ApiToken> fails { hemo.Error } { hemo.api_tokens(hemo.require_in_person()?)? }
+
+    fn create_token(input: NewToken) -> http.Response fails { hemo.Error, http.Answered } {
+        let id = hemo.require_in_person()?
+        hemo.check(input)?
+        let token = hemo.create_api_token(id, input.name, input.can_write, input.days)?
+        http.Response.json(201, TokenOnce { token }).with_header("Cache-Control", "no-store")
+    }
+
+    fn delete_token(id: i64) -> http.Response fails { hemo.Error } {
+        hemo.revoke_api_token(hemo.require_in_person()?, id)?
+        http.Response.status(204)
     }
 }
 "#
@@ -471,6 +656,81 @@ test "account: changing the password ends other sessions" {
             assert r.status == 204
             assert account(cookie_of(r)) == 200 && account(old) == 401 && account(other) == 401
             assert hemo.testing.post("/account/session", ada("a long password")).status == 401
+        }
+    }
+}
+
+fn profile(cookie: str) -> str needs { http.Exchange } {
+    hemo.testing.call(http.TestReq.get("/account").header("Cookie", cookie)).body_text() ?? ""
+}
+
+fn reset_with(link: str, password: str) -> u16 needs { http.Exchange } {
+    hemo.testing.call(http.TestReq.post(link).header("Content-Type", "application/x-www-form-urlencoded").body_text("password=$password")).status
+}
+
+fn as_program(token: str, path: str) -> u16 needs { http.Exchange } {
+    hemo.testing.call(http.TestReq.get(path).header("Authorization", "Bearer $token")).status
+}
+
+/// The path of the link in the last email sent.
+fn last_link() -> str needs { hemo.Outbox } fails { std.NotFound } {
+    let mail = hemo.testing.sent_mail()
+    let text = mail[mail.len() - 1].text.clone()
+    let start = text.find("/account/")?
+    let rest: str = text[start..text.len()].clone()
+    rest[0..rest.find("\n")?].clone()
+}
+
+test "account: an address is verified by its link's button, once" {
+    provide { hemo.TestPlatform } {
+        let url = hemo.test_url()?
+        provide { hemo.TestDatabase(url, migrations()), Application, hemo.Testing } {
+            let cookie = cookie_of(hemo.testing.post("/account", ada("a long password")))
+            assert hemo.testing.run_jobs()? == 0
+            let link = last_link()?
+            assert hemo.testing.get(link).status == 200
+            assert profile(cookie).contains("\"verified\":false")
+            assert hemo.testing.call(http.TestReq.post(link)).status == 200
+            assert profile(cookie).contains("\"verified\":true")
+            assert hemo.testing.call(http.TestReq.post(link)).status == 404
+        }
+    }
+}
+
+test "account: a forgotten password is replaced through email, and every other way in is closed" {
+    provide { hemo.TestPlatform } {
+        let url = hemo.test_url()?
+        provide { hemo.TestDatabase(url, migrations()), Application, hemo.Testing } {
+            let cookie = cookie_of(hemo.testing.post("/account", ada("a long password")))
+            assert hemo.testing.post("/account/forgotten", EmailAddress { email: "nobody@example.com" }).status == 202
+            assert hemo.testing.post("/account/forgotten", EmailAddress { email: "Ada@example.com" }).status == 202
+            assert hemo.testing.run_jobs()? == 0
+            // One to verify, one to reset, none to the address without an account.
+            assert hemo.testing.sent_mail().len() == 2
+            let link = last_link()?
+            assert hemo.testing.get(link).status == 200
+            assert reset_with(link, "short") == 422
+            assert reset_with(link, "another+long+password") == 200
+            assert reset_with(link, "a+third+long+password") == 404
+            assert account(cookie) == 401
+            assert hemo.testing.post("/account/session", ada("a long password")).status == 401
+            assert hemo.testing.post("/account/session", ada("another long password")).status == 200
+        }
+    }
+}
+
+test "account: an API token works until it is deleted, and can't manage the account" {
+    provide { hemo.TestPlatform } {
+        let url = hemo.test_url()?
+        provide { hemo.TestDatabase(url, migrations()), Application, hemo.Testing } {
+            let cookie = cookie_of(hemo.testing.post("/account", ada("a long password")))
+            let body = std.json.encode(NewToken { name: "report", can_write: true, days: 30 })
+            let made = hemo.testing.call(http.TestReq.post("/account/tokens").header("Cookie", cookie).header("Content-Type", "application/json").body_text(body))
+            assert made.status == 201
+            let token = std.json.decode<TokenOnce>(made.body_text()?)?.token
+            assert as_program(token, "/account") == 200 && as_program(token, "/account/tokens") == 403
+            assert hemo.testing.call(http.TestReq.delete("/account/tokens/1").header("Cookie", cookie)).status == 204
+            assert as_program(token, "/account") == 401
         }
     }
 }
