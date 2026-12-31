@@ -179,6 +179,8 @@ APP_URL=http://127.0.0.1:3000
 
 # Sends traces, logs and metrics to Grafana. `hemo observe` starts one at this address.
 # OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318
+# The app's name there.
+OTEL_SERVICE_NAME=NAME
 # Sends failed requests to Sentry.
 # SENTRY_DSN=https://KEY@HOST/PROJECT
 "#

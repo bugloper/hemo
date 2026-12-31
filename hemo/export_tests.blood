@@ -23,6 +23,7 @@ test "export: every body is valid JSON, whatever a log line holds" {
     }
     assert envelope.len() == 4 && envelope[1].contains("\"length\":${envelope[2].len()}")
     assert metrics_body(e, totals, 9).contains("\"bucketCounts\":[\"1\",\"1\",\"0\",\"0\",\"0\",\"0\",\"0\",\"0\",\"0\",\"0\",\"1\"]")
+    assert logs_of(nasty()).len() == 3 && logs_of(nasty())[2].contains("answered 500 in 1500 us request_id=00000000000000ab-00000007")
     let traces = traces_body(e, [nasty()])
     assert traces.contains("\"traceId\":\"00000000000000ab0000000000000007\"") && traces.contains("\"startTimeUnixNano\":\"1798711200123556789\"")
     // Earlier steps come first, whether they were queries or log lines.

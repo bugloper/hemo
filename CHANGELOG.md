@@ -26,6 +26,7 @@
 - `hemo.cached` and `hemo.Cache`.
 - **Changed:** `main.blood` must provide `hemo.Storage.Of(settings)` if the app uses files, and `hemo db migrate` creates `hemo_files`.
 - Export to Grafana (`OTEL_EXPORTER_OTLP_ENDPOINT`) and Sentry (`SENTRY_DSN`), and `hemo observe`, which starts Grafana locally with a dashboard and alert rules.
+- **Fixed:** the Grafana dashboard's Log panel failed until an app was chosen, and successful requests had no log line, so searching for their ID found nothing.
 - `hemo profile PATH` shows which functions use the processor.
 - Issues show the releases they were first and last seen in. **Run `hemo setup` again before the next deploy to your own server,** or releases stay unnamed.
 - **Fixed:** `smtp://` without TLS was allowed to a host such as `127.0.0.1.example.com`, which is not this machine.

@@ -213,7 +213,7 @@ Open `/hemo` on a running app. There is nothing to install or configure.
 
 ### Grafana and Sentry
 
-`hemo observe` starts Grafana on your machine (it needs Docker and downloads about 900 MB), with a dashboard and alert rules for hemo. Add the line it prints to `.env` and restart the app. To find one request, paste its `X-Request-Id` into the dashboard's search box; the log line links to its trace.
+`hemo observe` starts Grafana on your machine (it needs Docker and downloads about 900 MB), with a dashboard and alert rules for hemo. Add the line it prints to `.env` and restart the app. To find one request, paste its `X-Request-Id` into the dashboard's search box; the log line links to its trace. Under heavy traffic only a sample of ordinary requests is sent, but every failed or slow one is. The charts need two readings, about 30 seconds, and leave out a route's requests from before its first reading.
 
 For a Grafana of your own, set `OTEL_EXPORTER_OTLP_ENDPOINT` to its OTLP address, and load `deploy/grafana/dashboard.json` and `alerts.yaml`. The alert rules don't notify anyone until you add a contact point in Grafana. For Sentry, set `SENTRY_DSN`.
 

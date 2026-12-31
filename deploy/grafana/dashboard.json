@@ -447,7 +447,7 @@
     },
     "refresh": 2,
     "includeAll": true,
-    "allValue": ".*",
+    "allValue": ".+",
     "current": {
      "text": "All",
      "value": "$__all"

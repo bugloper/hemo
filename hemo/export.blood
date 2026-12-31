@@ -104,11 +104,16 @@ priv fn spans_of(r: RequestRecord) -> Vec<str> {
 
 priv fn severity(level: str) -> u64 { match level { "trace" => 1, "debug" => 5, "info" => 9, "warn" => 13, _ => 17 } }
 
+priv fn log_line(r: RequestRecord, l: LogRecord) -> str {
+    "{\"timeUnixNano\":\"${r.started_ns + (l.after_us * 1_000).to_i64()}\",\"severityNumber\":${severity(l.level)},\"severityText\":${quoted(l.level)},\"body\":{\"stringValue\":${quoted(l.text)}},\"traceId\":\"${trace_id(r.id)}\",\"spanId\":\"${span_id(r.id, 0)}\",\"attributes\":[${text_attr("hemo.request_id", r.id)},${text_attr("http.route", r.route)}]}"
+}
+
+/// What the request logged, then the request itself with its id, so that a search for the id finds it.
 priv fn logs_of(r: RequestRecord) -> Vec<str> {
-    [
-        "{\"timeUnixNano\":\"${r.started_ns + (l.after_us * 1_000).to_i64()}\",\"severityNumber\":${severity(l.level)},\"severityText\":${quoted(l.level)},\"body\":{\"stringValue\":${quoted(l.text)}},\"traceId\":\"${trace_id(r.id)}\",\"spanId\":\"${span_id(r.id, 0)}\",\"attributes\":[${text_attr("hemo.request_id", r.id)},${text_attr("http.route", r.route)}]}"
-        for l in r.logs
-    ]
+    let out: Vec<str> = [log_line(r, l) for l in r.logs]
+    let level = if r.status >= 500 { "error" } else { "info" }
+    out.push(log_line(r, LogRecord { level: level.clone(), text: "${r.method} ${r.route} answered ${r.status} in ${r.us} us request_id=${r.id}", after_us: r.us }))
+    out
 }
 
 priv fn traces_body(e: Export, all: [RequestRecord]) -> str {

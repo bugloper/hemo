@@ -99,7 +99,8 @@ try:
 
     got = wait_for("the request's trace, with its query", lambda: spans(grafana(f"/api/datasources/proxy/uid/tempo/api/traces/{trace_id(good)}")))
     assert {"GET /posts"} < {s["name"] for s in got}, got
-    wait_for("the failed request's log line, by request id", lambda: loki(f'{{service_name="{SERVICE}"}} | hemo_request_id="{bad}"'))
+    for what, id in (("request", good), ("failed request", bad)):
+        wait_for(f"the {what}'s log line, searching for its id as the dashboard does", lambda: loki(f'{{service_name=~".+"}} |= `{id}`'))
     path, auth, body = wait_for("the failure, in Sentry's format", lambda: events and events[0])
     header, item, event = (json.loads(line) for line in body.decode().strip().split("\n"))
     assert path == "/api/42/envelope/" and "sentry_key=key1" in auth and item["type"] == "event"
@@ -112,11 +113,15 @@ try:
 
     wait_for("the request rate", metrics, 60)
     folder = pathlib.Path(__file__).parent.parent / "deploy/grafana"
-    for panel in json.loads((folder / "dashboard.json").read_text())["panels"]:
+    dashboard = json.loads((folder / "dashboard.json").read_text())
+    everything = dashboard["templating"]["list"][0]["allValue"]
+    for panel in dashboard["panels"]:
         for target in panel["targets"]:
             expr = target["expr"].replace("$__rate_interval", "1m").replace("$service", SERVICE).replace("$search", "")
             found = loki(expr) if panel["type"] == "logs" else prometheus(expr)
             print(f"{'ok' if found else 'empty'}: panel {panel['title']}: {target.get('legendFormat', '')}")
+            # What the panel asks when no app is chosen, which is how the dashboard opens.
+            (loki if panel["type"] == "logs" else prometheus)(expr.replace(SERVICE, everything))
             if not found and 'method="JOB"' not in expr:
                 raise SystemExit(f"nothing for: {expr}")
 finally:
