@@ -23,7 +23,7 @@ cd ..
 hemo new blog && cd blog
 blood pkg lock
 cp .env.example .env               # then set the two database URLs
-hemo generate scaffold Post title:str body:str?
+hemo generate scaffold Post title:str 'body:str?'
 hemo db create && hemo db migrate
 hemo test
 hemo server                        # http://127.0.0.1:3000/posts

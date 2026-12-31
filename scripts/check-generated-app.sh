@@ -20,7 +20,7 @@ trap cleanup EXIT
 "$hemo" new "$app"
 cd "$app"
 blood pkg lock
-"$hemo" generate scaffold Post title:str body:str?
+"$hemo" generate scaffold Post title:str 'body:str?'
 "$hemo" generate auth
 blood check --all-errors
 "$hemo" db create

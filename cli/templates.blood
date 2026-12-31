@@ -190,7 +190,7 @@ priv const README: str = r#"# NAME
 ```sh
 cp .env.example .env              # then set the database URLs
 hemo db create
-hemo generate scaffold Post title:str body:str?
+hemo generate scaffold Post title:str 'body:str?'
 hemo db migrate
 hemo test
 hemo server                       # http://127.0.0.1:3000/posts

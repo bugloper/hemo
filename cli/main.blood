@@ -38,7 +38,7 @@ usage: hemo <command>
   version                     print the version
 
 FIELDS are name:type, where type is str, i64, bool, f64 or references. Add ? if it can be
-empty: hemo generate scaffold Comment post:references body:str rating:i64?
+empty, and quote the field: hemo generate scaffold Comment post:references 'rating:i64?'
 """
 
 priv fn blood(args: Vec<str>) -> u8 needs { std.sys.Process, std.sys.Stdio } {
