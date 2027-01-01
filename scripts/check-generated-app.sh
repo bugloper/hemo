@@ -50,6 +50,7 @@ curl -fsS "http://127.0.0.1:$PORT$link" | grep -q '<form method="post">'
 curl -fsS -X POST "http://127.0.0.1:$PORT$link"; echo
 curl -fsS -b cookies "http://127.0.0.1:$PORT/account" | grep -q '"verified":true'
 curl -fsS "http://127.0.0.1:$PORT/hemo" | grep -q "POST /account"
+curl -fsS "http://127.0.0.1:$PORT/hemo/logo.svg" | cmp - "$(dirname "$hemo")/../docs/assets/hemo.svg"
 curl -fsS "http://127.0.0.1:$PORT/metrics" | grep -q '^hemo_queries_total{method="POST",route="/posts"} 1$'
 kill -TERM "$server"
 wait "$server" || { cat server.log; exit 1; }

@@ -55,3 +55,10 @@ test "browser: off unless asked for, and limited each minute" {
         }
     }
 }
+
+test "the dashboard shows the logo" {
+    assert is_console(LOGO_ID) && !is_console(BROWSER_JS_ID)
+    assert LOGO.starts_with("<svg ")
+    let page = text_of(layout("x", html"y"))
+    assert page.contains("src=\"/hemo/logo.svg\"") && page.contains("href=\"/hemo/logo.svg\"")
+}
