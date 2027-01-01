@@ -32,8 +32,15 @@ if [ -n "$shared" ]; then
     printf 'client.localhost {\n\treverse_proxy client:80\n}\n' | sudo tee /opt/proxy/sites/client.caddy >/dev/null
     sudo docker network create edge
     sudo docker run -q -d --name client --network edge caddy:2 caddy respond --listen :80 "client site"
-    sudo docker run -q -d --name caddy --network edge -p 80:80 -p 443:443 -v /opt/proxy/Caddyfile:/etc/caddy/Caddyfile:ro \
-        -v /opt/proxy/sites:/etc/caddy/sites:ro caddy:2 caddy run --config /etc/caddy/Caddyfile --adapter caddyfile
+    # On some of GitHub's machines port 443 is taken for a moment. Say by what, and wait.
+    for _ in 1 2 3 4 5 6; do
+        sudo docker run -q -d --name caddy --network edge -p 80:80 -p 443:443 -v /opt/proxy/Caddyfile:/etc/caddy/Caddyfile:ro \
+            -v /opt/proxy/sites:/etc/caddy/sites:ro caddy:2 caddy run --config /etc/caddy/Caddyfile --adapter caddyfile && break
+        sudo ss -tanp 'sport = :443 or sport = :80' >&2
+        sudo docker rm -f caddy >/dev/null
+        sleep 5
+    done
+    [ "$(sudo docker inspect -f '{{.State.Running}}' caddy)" = true ] || fail "the other site's Caddy didn't start"
 fi
 
 cd "$(mktemp -d)"
