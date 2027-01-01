@@ -128,6 +128,7 @@ The example app, release build in production mode, 8 workers and 8 database conn
 
 - **Mixed use for five minutes:** 20 clients creating, reading, listing, changing and deleting tasks, with 200 KB uploads and downloads. 3,863,554 requests, 12,700 a second, median 1.3 ms and p99 4.7 ms. None got an unexpected answer.
 - **No leak:** sampled every 15 s over the last four minutes, memory stayed between 12.2 and 15.0 MB and open files between 54 and 56. No deleted task's file was left behind.
+- **Password hashing on Linux:** each hash uses 19 MB while it runs, as OWASP recommends, and the system's allocator kept it for each worker. After 40 sign-ups, 10 at a time, the app held 154 MB; with the setting that `hemo setup` now applies, 2 MB, at the same speed. At its peak it still needs about 155 MB with 8 workers.
 - **Overload:** 1,500 connections against the limit of 256 in flight. Listing 20 tasks still succeeded 12,700 times a second, against 15,500 to 16,000 without the overload, and the rest got 503. `/up` answered within 0.14 s, and latency was back to normal two seconds later.
 
 ## Deployment results

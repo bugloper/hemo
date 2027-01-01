@@ -77,6 +77,7 @@ shared_server() {
         install -d -o 65534 -g 65534 -m 700 "$files"
         # shellcheck disable=SC2086 # `run --rm` is two words
         docker $verb --env-file "$plain" -e HEMO_ENV=production -e HOST=0.0.0.0 -e PORT=3000 -e "APP_URL=https://$DOMAIN" -e "HEMO_RELEASE=$id" \
+            -e MALLOC_MMAP_THRESHOLD_=1048576 \
             -v "$home/releases/$id/app:/app:ro" -v /etc/ssl/certs:/etc/ssl/certs:ro -v "$files:/storage" --user 65534:65534 --read-only --tmpfs /tmp --cap-drop ALL \
             --security-opt no-new-privileges --memory 512m --memory-swap 512m --cpus 1 --pids-limit 512 "$@" || code=$?
         rm -f "$plain"

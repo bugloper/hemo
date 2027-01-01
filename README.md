@@ -315,6 +315,8 @@ Read from the environment, then `.env`, then these defaults:
 | `HEMO_RELEASE` | none | The running version, shown on issues. A deploy sets it |
 | `HEMO_DRAIN_MS` | `10000` | How long open requests get at shutdown |
 
+Running a Linux app without `hemo setup`? Also set `MALLOC_MMAP_THRESHOLD_=1048576` in its real environment, not in `.env`. Without it, each worker keeps about 19 MB after hashing a password.
+
 ## Deploying
 
 You need a server with Ubuntu 24.04 that your SSH key can log in to, and a domain that points to it. Setup takes over the whole server for one app, so use an empty one. If the server already has other sites, see [below](#beside-other-sites).

@@ -45,3 +45,4 @@
 - A crash on a server becomes an issue that names the cause, function, file and line. Run `hemo setup` again to turn this on for an existing server.
 - Issues show how many signed-in users they reached, without any change to the app. Run `hemo db migrate` after updating.
 - JavaScript errors become issues with `HEMO_BROWSER_ERRORS=true` and one `<script>` tag.
+- On a server, an app no longer keeps about 19 MB for each worker after people sign up or in. Run `hemo setup` again for an existing server of its own; beside other sites, the next deploy does it once `hemo-release` is updated by `hemo setup`.
