@@ -1,21 +1,40 @@
 # Roadmap
 
-Phases 1 to 3 and 5 are built. Of phase 6, uploads and S3 are built. CI runs the tests, then generates, builds and serves an app, on Ubuntu 24.04 x64 and arm64. A phase is finished when its exit test passes. No dates: Blood's rate of change makes them guesses.
+The [vision](docs/HEMO_VISION.md) is a whole platform. This is the order to build it in. Each step is useful alone, and finished only when its exit test passes. No dates: Blood changes too fast for them to mean anything.
 
-| Phase | Scope | Exit test |
+**Built:** the framework's core (requests, data, accounts, jobs, mail, files, errors and monitoring) and deploying to one server. What exactly was tested is in the [status table](#capability-status).
+
+## Next: finish the framework (F)
+
+| Step | Scope | Exit test |
 |---|---|---|
-| **1. MVP** | Boot, typed config, worker-backed server, graceful shutdown, `hemo.Error`, request ID, logging, security headers, body limits, health and readiness, test client; `hemo new`, `server`, `routes`, `generate controller` | A generated app passes its tests, serves requests, and survives SIGTERM without losing one |
-| **2. Data** | Pool wiring, query builder, reversible migrations, preloads, validation, pagination, optimistic locking; `hemo db *`, `generate model/migration/scaffold` | Generated scaffold does CRUD on real Postgres |
-| **3. Identity** | Sessions, CSRF, passwords, tokens, reset and verification, throttling, policies | Tests for fixation, CSRF, timing and brute force |
-| **Observability** (O1 to O5) | Built-in error tracking, metrics, dashboard, export to Grafana and Sentry, profiling: [design](docs/OBSERVABILITY.md) | One per step, in the design |
-| **Deployment** (I1 to I6) | Your own server first, then DigitalOcean: [design](docs/INFRASTRUCTURE.md) | One per step, in the design |
-| **4. Validation app** | Project management API: users, projects, tasks | Built using only public APIs; every rough edge is filed |
-| **5. Background** | Jobs, schedules, dead letters, SMTP mailer, cache | Killing a worker mid-job loses nothing |
-| **6. Files and operations** | Uploads, S3, compression | Load, soak and trap-recovery tests |
+| **F1. Pages** | Layouts and partials, static files from `public/`, form helpers that show validation errors, messages after a redirect, `generate scaffold --html` | A scaffolded site creates, edits and deletes in a browser, with errors shown beside their fields |
+| **F2. APIs** | OpenAPI description, rate limits per route, access from other sites (CORS) | A client made from the description passes its tests; limits hold under load |
+| **F3. Live** | Server-sent events, and WebSockets if Blood allows | 1,000 open connections don't starve ordinary requests, and survive a deploy by reconnecting |
+| **F4. Comfort** | `hemo dev` with restart on change, associations, email templates and attachments, translations | The example app uses each |
+| **F5. Connections** | TLS to Postgres, a real mail provider, Git dependency instead of a copied framework | Each tried against the real thing |
 
-The example app comes before jobs and mail, so real use can correct the core API while it is still cheap to change.
+## Then: the platform (P), waiting for review
 
-The order is Identity, then observability steps O1 to O3, then deployment, then the rest. Observability comes before deployment so that the first deployed app can already be watched.
+| Step | Scope | Needs | Exit test |
+|---|---|---|---|
+| **P1. Trustworthy on one server** | `backup restore` and `list`, `build`, releases with a digest and a history, the same release in staging and production, `health`, all configuration problems at once | - | A deleted table comes back. A server is rebuilt from its backup on a new machine, timed. Staging's exact release runs in production |
+| **P2. Secrets and identity** | History, undo, rotation, SOPS and age, recovery kit; OpenBao is measured and prepared | P1 | The database password is changed under load without a failed request. A new laptop gets access from the kit alone |
+| **P3. Verified releases** | Contents list, scan, signature, check on the server; platform server with zot and OpenBao; Harbor as an option | P1, P2 | A changed file, a wrong signature and a missing one are all refused by the server. The platform server is deleted and rebuilt. Apps keep running without it |
+| **P4. Pipelines** | `hemo ci`, files for GitHub Actions, GitLab and Forgejo, approvals, then Woodpecker with disposable runners, previews | P3 | A hostile pull request finds no secret and reaches no server |
+| **P5. Infrastructure** | DNS providers, managed databases, buckets, point-in-time recovery, containers for other languages, a second provider | P1; **paid accounts** | For each provider: an empty account to a working site, then destroyed, without a manual step |
+| **P6. Operating** | Server metrics, alerts from outside the server, cost estimates, more audit rules, several app servers | P5 | Each alert is set off for real. One server is killed under load and the site stays up |
+| **P7. Teams and dashboard** | Organisations, roles, team login, a web page over the same modules as the CLI | P2, P3 | Someone with `view` can't deploy or read a secret, by any route |
+| **P8. Later** | Several regions, networks without internet access, compliance mapping | P7 | Written when needed |
+
+Why this order:
+
+- **Restoring comes first** because hemo makes backups today and can't put one back with a command.
+- **Secrets before the registry,** because the registry's keys have to live somewhere.
+- **Signing before pipelines.** Automating deploys before the server can check them would make a break-in faster.
+- **Clouds after that.** Each needs a paid account that is tested again and again. Without one it stays labelled untested.
+
+**First milestone: F1, then P1.** F1 finishes what makes hemo a web framework rather than an API framework. P1 closes the gaps that could lose someone's data.
 
 ## Capability status
 
@@ -65,6 +84,9 @@ The order is Identity, then observability steps O1 to O3, then deployment, then 
 | `hemo audit` | Tested. On a throwaway arm64 server, 24 settings were broken on purpose and all are found; the audit changed no file. Partly checked in CI on x64, in both modes, and used on a real shared server, port scan included |
 | Hardened profile | Tested in CI on x64, and on a local arm64 VM: from inside the app's sandbox a shell didn't start and the internet couldn't be reached, extra SSH openings were found and closed, and it switched off and on with the app running. Not tried: a rented server, or an S3 destination |
 | Creating a server on DigitalOcean: `hemo infra` | Creating, changing and destroying are tested in CI with the real provider plugin against a stand-in API. **Not tried with a real account** |
+| Restoring a backup with a command | Not started. `hemo backup check` proves that one restores |
+| HTML layouts, static files, form helpers | Not started |
+| Registry, signed releases, secrets manager, pipelines, platform dashboard | Not started; [proposed](docs/PLATFORM_ARCHITECTURE.md) |
 | Several servers, managed databases, other providers | Not started |
 | Uploads, files in a folder | Tested, with 20,000 damaged forms; on a deployed server in CI |
 | Files in S3 | Signing tested; checked live against rclone's S3 server. Not tried: AWS, R2 or another provider |

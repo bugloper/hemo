@@ -1,8 +1,8 @@
 # Changelog
 
-## 0.1.0
+## Unreleased (0.1.0)
 
-The first release. hemo is experimental and needs Blood v0.0.28. What has and hasn't been tried is in the [status table](ROADMAP.md#capability-status).
+hemo is experimental and needs Blood v0.0.28. What has and hasn't been tried is in the [status table](ROADMAP.md#capability-status).
 
 - **Apps:** `hemo new`, and generators for controllers, models, scaffolds, migrations and accounts. `hemo update` gives an app a newer hemo.
 - **Requests:** a worker pool that refuses work when full and finishes open requests before stopping, security headers, request IDs, and refusal of changes sent from other sites.

@@ -31,7 +31,7 @@ Decisions 1 to 12 were reviewed and accepted on 2026-12-30. Decisions 13 to 25 w
 
 Accepted on 2026-12-31:
 
-26. **Infrastructure:** your own server before DigitalOcean, Ansible, TOML. See [docs/INFRASTRUCTURE.md](docs/INFRASTRUCTURE.md).
+26. **Infrastructure:** your own server before DigitalOcean, Ansible, TOML. See [docs/PLATFORM_ARCHITECTURE.md](docs/PLATFORM_ARCHITECTURE.md).
 27. **Observability is built in,** not an add-on: errors, metrics, dashboard and profiling. See [docs/OBSERVABILITY.md](docs/OBSERVABILITY.md).
 
 Made while building Phase 3, not reviewed:
@@ -114,3 +114,16 @@ Made while extending error tracking:
 70. **The server reads crashes from the system log,** and the app doesn't watch itself. A second process around the app would complicate every start, stop and signal, for something that is rare.
 71. **The user behind an error is looked up while saving, from the hash of their session.** Apps need no code for it, and no request waits for a query. Someone who signs out within those two seconds isn't counted.
 72. **Browser errors are off by default and never emailed.** The address that takes them is open to anyone, who could otherwise write the emails you receive.
+
+**Proposed on 2027-01-01 for the platform, not accepted yet.** Reasons are in the [technology evaluation](docs/TECHNOLOGY_EVALUATION.md) and the [security architecture](docs/SECURITY_ARCHITECTURE.md).
+
+73. **The platform server is optional and separate from apps.** What can change production mustn't share a machine with what the public can reach.
+74. **Running apps never depend on the platform.** They keep their releases and secrets on their own disk.
+75. **A release is an OCI artifact, deployed by digest,** for programs and containers alike. Registries, signing and scanning then work the same way for both.
+76. **zot is the default registry and Harbor an option,** against the brief's preference. Harbor's minimum is 4 GB of memory.
+77. **OpenBao comes with the platform server;** a single server keeps versioned files. Beside the app, OpenBao would add a dependency without adding protection.
+78. **Syft and Grype, not Trivy.** Smaller tools, run without credentials.
+79. **hemo lists Blood packages itself,** and reports them as unknown, because no scanner has data for them.
+80. **Releases are signed with our own key, without the public log,** which would publish email addresses.
+81. **The pipeline is a command, `hemo ci`.** Your Git host runs it first; Woodpecker is for those who want their own.
+82. **The framework is finished before the platform grows,** starting with HTML pages.

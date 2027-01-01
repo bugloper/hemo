@@ -13,7 +13,7 @@ You need Blood v0.0.28 and Postgres.
 First build the `hemo` command, once, in your copy of this repository:
 
 ```sh
-git clone --branch v0.1.0 https://github.com/bugloper/hemo && cd hemo
+git clone https://github.com/bugloper/hemo && cd hemo
 blood build cli -o bin/hemo
 export PATH="$PWD/bin:$PATH"       # add this to your shell's settings, with the full path
 ```
@@ -38,7 +38,7 @@ hemo server                        # http://127.0.0.1:3000/posts
 Each app has its own copy of hemo in `vendor/hemo`. To move an app to a newer version, first read the [changelog](CHANGELOG.md), then:
 
 ```sh
-cd hemo && git fetch --tags && git checkout v0.2.0 && blood build cli -o bin/hemo   # the version you want
+cd hemo && git pull && blood build cli -o bin/hemo
 cd ../blog && hemo update
 blood pkg lock && hemo db migrate && hemo test
 ```
@@ -460,7 +460,7 @@ rm -r /srv/shop /var/lib/hemo/shop /etc/hemo/shop.* /var/backups/hemo/shop-*
 
 ## More
 
-[Architecture](ARCHITECTURE.md) · [Decisions](DESIGN_DECISIONS.md) · [Roadmap](ROADMAP.md) · [Blood capabilities](docs/BLOOD.md) · [Observability](docs/OBSERVABILITY.md) · [Deployment](docs/INFRASTRUCTURE.md) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md)
+[Architecture](ARCHITECTURE.md) · [Decisions](DESIGN_DECISIONS.md) · [Roadmap](ROADMAP.md) · [Vision](docs/HEMO_VISION.md) · [Platform](docs/PLATFORM_ARCHITECTURE.md) · [Blood capabilities](docs/BLOOD.md) · [Observability](docs/OBSERVABILITY.md) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md)
 
 ## License
 
