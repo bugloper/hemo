@@ -93,7 +93,7 @@ Why this order:
 | Cache | Tested |
 | Example app, `examples/tracker` | Tested in CI. Checked live on macOS arm64, killed in the middle of a job too: another process reported the crash and finished the job 67 seconds later |
 | Compression | Done by Caddy on deployed servers, checked in CI. The app itself doesn't compress |
-| Load, five minutes without a leak, overload | Checked live with the example app on macOS arm64: [results](#load-results). Not tried for hours, or on Linux for longer than a deploy |
+| Load, two hours without a leak, overload | Checked live with the example app on macOS arm64: [results](#load-results). Nearly two hours on Linux, arm64. Not tried for days |
 
 ## Phase 1 results
 
@@ -152,6 +152,9 @@ The example app, release build in production mode, 8 workers and 8 database conn
 - **Mixed use for five minutes:** 20 clients creating, reading, listing, changing and deleting tasks, with 200 KB uploads and downloads. 3,863,554 requests, 12,700 a second, median 1.3 ms and p99 4.7 ms. None got an unexpected answer.
 - **No leak:** sampled every 15 s over the last four minutes, memory stayed between 12.2 and 15.0 MB and open files between 54 and 56. No deleted task's file was left behind.
 - **Password hashing on Linux:** each hash uses 19 MB while it runs, as OWASP recommends, and the system's allocator kept it for each worker. After 40 sign-ups, 10 at a time, the app held 154 MB; with the setting that `hemo setup` now applies, 2 MB, at the same speed. At its peak it still needs about 155 MB with 8 workers.
+- **Nearly two hours on Linux:** the same mix at a steady 490 requests a second against an arm64 VM with 2 CPUs and 1.5 GB. 3,270,222 requests, none with an unexpected answer and no restart. The median was 0.7 to 0.9 ms. The p99 was 2.5 to 64 ms: the laptop was also compiling, mostly in the first half.
+- **No leak there either:** after the first two minutes, memory went from 168 to 170 MB, and only 0.3 MB of that came in the last hour. Most of it is what password hashing kept, since this build came before the setting below. Open files stayed between 58 and 79.
+- **What that run doesn't show:** it was meant to last three hours, and stopped because the laptop's disk was nearly full. Halfway through, the system's second copy of the app's log was turned off, because it had grown by 278 MB in 35 minutes; `hemo setup` now does that itself. This build also lacked the limit on rows kept for `/hemo`.
 - **Overload:** 1,500 connections against the limit of 256 in flight. Listing 20 tasks still succeeded 12,700 times a second, against 15,500 to 16,000 without the overload, and the rest got 503. `/up` answered within 0.14 s, and latency was back to normal two seconds later.
 
 ## Deployment results

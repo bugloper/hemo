@@ -120,7 +120,7 @@ printf '#!/bin/sh\n[ "$1" = db ] || { echo "I am broken"; exit 1; }\n' > ../brok
 if ssh -o UserKnownHostsFile=infra/.state/known_hosts "$admin@127.0.0.1" sudo hemo-release shop deploy \
     20990101000000-abcdef0 "$(sha256sum ../broken | cut -d' ' -f1)" "$(realpath ../broken)" > ../broken.log 2>&1; then fail "a broken release was accepted"; fi
 # An archive can't bring a link to something else on the server.
-mkdir -p ../evil/public && cp ../broken ../evil/app && ln -s /etc/shadow ../evil/public/shadow.txt
+mkdir -p ../evil/public && echo app > ../evil/app && ln -s /etc/shadow ../evil/public/shadow.txt
 tar -cf ../evil.tar -C ../evil app public
 if ssh -o UserKnownHostsFile=infra/.state/known_hosts "$admin@127.0.0.1" sudo hemo-release shop deploy \
     20990101000001-abcdef0 "$(sha256sum ../evil.tar | cut -d' ' -f1)" "$(realpath ../evil.tar)" > ../evil.log 2>&1; then fail "an archive with a link was accepted"; fi
