@@ -25,6 +25,17 @@ lock_backup() { exec 8>"/run/hemo-$app-backup.lock"; flock -n 8 || die "a backup
 files=/var/lib/hemo/$app # uploads, unless HEMO_STORAGE says otherwise
 active_slot() { cat "$home/active" 2>/dev/null || true; }
 release_on() { basename "$(readlink "$home/slots/$1" 2>/dev/null)" 2>/dev/null || true; }
+# Turns the archive $1/app into $1/app and $1/public. A user who may do nothing else unpacks it, and
+# only plain files and folders are accepted, so an archive can't reach anything outside the release.
+unpack() {
+    mv "$1/app" "$1/archive"
+    chmod 755 "$1"
+    install -d -o nobody -m 700 "$1/new"
+    (cd "$1/new" && runuser -u nobody -- tar -x --no-same-owner --no-same-permissions app public) < "$1/archive" || return 1
+    [ -z "$(find "$1/new" ! -type f ! -type d)" ] && [ -f "$1/new/app" ] && [ -d "$1/new/public" ] || return 1
+    chown -R root:root "$1/new" && chmod -R u=rwX,go=rX "$1/new" && chmod 755 "$1/new/app" &&
+        mv "$1/new/app" "$1/new/public" "$1/" && rm -r "$1/new" "$1/archive"
+}
 check_id() { [[ $1 =~ ^[0-9]{14}-[0-9a-f]{7,40}$ ]] || die "bad release id"; }
 
 # A release runs in one of two slots, always on port 3000. On its own server a slot is a systemd
@@ -78,7 +89,7 @@ shared_server() {
         # shellcheck disable=SC2086 # `run --rm` is two words
         docker $verb --env-file "$plain" -e HEMO_ENV=production -e HOST=0.0.0.0 -e PORT=3000 -e "APP_URL=https://$DOMAIN" -e "HEMO_RELEASE=$id" \
             -e MALLOC_MMAP_THRESHOLD_=1048576 \
-            -v "$home/releases/$id/app:/app:ro" -v /etc/ssl/certs:/etc/ssl/certs:ro -v "$files:/storage" --user 65534:65534 --read-only --tmpfs /tmp --cap-drop ALL \
+            -v "$home/releases/$id:/release:ro" -w /release -v /etc/ssl/certs:/etc/ssl/certs:ro -v "$files:/storage" --user 65534:65534 --read-only --tmpfs /tmp --cap-drop ALL \
             --security-opt no-new-privileges --memory 512m --memory-swap 512m --cpus 1 --pids-limit 512 "$@" || code=$?
         rm -f "$plain"
         return "$code"
@@ -86,7 +97,7 @@ shared_server() {
     start_slot() {
         docker rm -f "$1" >/dev/null 2>&1 || true
         app_container create "$(release_on "$1")" --name "$1" --network "$NETWORK" --restart unless-stopped --stop-timeout 30 \
-            --log-driver journald --log-opt "tag=$app-$1" "$app_image" /app >/dev/null
+            --log-driver journald --log-opt "tag=$app-$1" "$app_image" /release/app >/dev/null
         docker network connect "hemo-$app" "$1"
         docker start "$1" >/dev/null
     }
@@ -101,7 +112,7 @@ shared_server() {
     ready_through_caddy() {
         docker exec "$CADDY" wget -q -T 5 -O /dev/null --header "Host: hemo-$app.localhost" http://127.0.0.1:2080/ready
     }
-    migrate() { app_container "run --rm" "$1" --network "hemo-$app" "$app_image" /app db migrate; }
+    migrate() { app_container "run --rm" "$1" --network "hemo-$app" "$app_image" /release/app db migrate; }
     as_postgres() { docker exec -i -u postgres "hemo-$app-db" "$@"; }
 
     create_containers() {
@@ -265,6 +276,13 @@ SQL
             if ! echo "$sum  $home/releases/.$id/app" | sha256sum -c --quiet; then
                 rm -rf "$home/releases/.$id"
                 die "the upload is damaged"
+            fi
+            # An app with files in public/ comes as an archive of them and the program.
+            if tar -tf "$home/releases/.$id/app" >/dev/null 2>&1; then
+                if ! unpack "$home/releases/.$id"; then
+                    rm -rf "$home/releases/.$id"
+                    die "the upload isn't a release"
+                fi
             fi
             chmod 755 "$home/releases/.$id"
             mv "$home/releases/.$id" "$home/releases/$id"

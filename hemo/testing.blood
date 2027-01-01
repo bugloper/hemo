@@ -3,7 +3,7 @@ namespace hemo
 
 /// Everything a test needs around an application:
 /// `provide { MyApp, hemo.Testing } { hemo.testing.get("/") }`.
-pub layer Testing = { std.Log.Null, std.sys.Clock.Fixed, std.sys.Random.Live, crypto.Unaudited, Secrets.Test, Recorder.None, Mail.Memory, Cache.Memory, Storage.Memory, Console.Closed, Readiness.Always, Boot.Test, Edge }
+pub layer Testing = { std.Log.Null, std.sys.Clock.Fixed, std.sys.Random.Live, crypto.Unaudited, Secrets.Test, Recorder.None, Mail.Memory, Cache.Memory, Storage.Memory, Console.Closed, StaticFiles.None, Readiness.Always, Boot.Test, Edge }
 
 /// Sends `req` through the same routing, headers and error handling as a real server.
 /// Controllers run on the calling thread.
@@ -15,6 +15,18 @@ pub fn hemo.testing.delete(target: str) -> http.TestRes needs { http.Exchange } 
 /// Sends `body` as JSON.
 pub fn hemo.testing.post<T: std.Json>(target: str, body: T) -> http.TestRes needs { http.Exchange } { send_json(http.TestReq.post(target), body) }
 pub fn hemo.testing.put<T: std.Json>(target: str, body: T) -> http.TestRes needs { http.Exchange } { send_json(http.TestReq.put(target), body) }
+
+/// Sends a form, as a browser does.
+pub fn hemo.testing.submit(target: str, fields: [(str, str)]) -> http.TestRes needs { http.Exchange } {
+    let body: str = ""
+    for f in fields {
+        if !body.is_empty() { body.push("&") }
+        std.url.encode_form(mut body, f.0)
+        body.push("=")
+        std.url.encode_form(mut body, f.1)
+    }
+    http.call_exchange(http.TestReq.post(target).header("Content-Type", "application/x-www-form-urlencoded").body_text(body))
+}
 
 /// Runs every job that is due, including those that running them adds, and returns how many failed.
 pub fn hemo.testing.run_jobs() -> u64 needs { App, Database, Mail, Storage, Recorder, std.Log, std.sys.Clock } fails { sql.Error } {

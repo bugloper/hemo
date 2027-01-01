@@ -1,6 +1,6 @@
 # Configuration
 
-Status: **"today" is built; the rest is a proposal waiting for review.**
+Status: **"today" is built; the rest is planned, accepted on 2027-01-01.**
 
 ## Files
 
@@ -37,7 +37,7 @@ Status: **"today" is built; the rest is a proposal waiting for review.**
 | `cloud.provider`, `region`, `size`, `ssh_from`, `ssh_key`, `dns_zone` | empty | Only if hemo creates the server |
 | `shared.user`, `caddy`, `network`, `sites` | empty | Only beside other sites |
 
-## Proposed additions
+## Planned additions
 
 ```toml
 # hemo.toml

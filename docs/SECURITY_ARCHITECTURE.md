@@ -1,6 +1,6 @@
 # Security architecture
 
-Status: **today's rows are built; the rest is a proposal waiting for review.** Nobody has audited hemo or Blood. A passing check means that check passed, not that a system is secure or compliant.
+Status: **today's rows are built; the rest is planned, accepted on 2027-01-01.** Nobody has audited hemo or Blood. A passing check means that check passed, not that a system is secure or compliant.
 
 ## Who is trusted with what
 
@@ -10,15 +10,15 @@ Status: **today's rows are built; the rest is a proposal waiting for review.** N
 | **The app** | Its database, files and own secrets | That app's data | Own user, sandbox; in the hardened profile no shell and no outgoing connections |
 | **Your machine** | Every server, as `hemo`; cloud credentials while a command runs | **Everything** | Disk encryption and your SSH key's passphrase are yours to look after |
 | **The `hemo` user on a server** | That whole server | That server | Keys only. It can do everything, because setup must |
-| **The platform server** (proposed) | New releases, secrets, pipelines | **All apps, at their next deploy or secret change** | Runs nothing public but HTTPS; signing key not readable, only usable |
-| **A pipeline job** (proposed) | The code it builds | That build | Disposable machine; no production secrets; can't deploy to a protected environment without approval |
+| **The platform server** (planned) | New releases, secrets, pipelines | **All apps, at their next deploy or secret change** | Runs nothing public but HTTPS; signing key not readable, only usable |
+| **A pipeline job** (planned) | The code it builds | That build | Disposable machine; no production secrets; can't deploy to a protected environment without approval |
 | **The cloud provider and DNS host** | Everything there | Everything there | Two-step login on your account; hemo can't check it |
 
 **Weakest points today:** one developer's machine, and the single `hemo` user.
 
 ## Identities
 
-| Who | Today | Proposed |
+| Who | Today | Planned |
 |---|---|---|
 | A person | SSH key | SSH certificates valid for hours, from OpenBao; roles `view`, `deploy`, `admin` per environment |
 | An app | Its user on the server and its own secrets | The same, plus a login of its own to OpenBao that reads only its secrets |

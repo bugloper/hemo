@@ -797,3 +797,223 @@ priv const CLOUD: str = """
     # Set this if the provider hosts your domain's DNS, and hemo adds the record.
     # dns_zone = "example.com"
     """
+
+priv const LAYOUT: str = r#"namespace NAME
+
+/// The page around every view.
+pub fn layout(title: str, content: html.Html) -> html.Html needs { hemo.Current } {
+    let notice = if hemo.Current.notice() is .Some(text) { html"<p class='notice' role='status'>$text</p>" } else { html"" }
+    html"""
+        <!DOCTYPE html>
+        <html lang="en">
+        <head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <title>$title</title>
+        <link rel="stylesheet" href="/app.css">
+        </head>
+        <body>
+        <main>
+        $notice
+        <h1>$title</h1>
+        $content
+        </main>
+        </body>
+        </html>
+        """
+}
+
+/// Links to the pages before and after this one of a list.
+pub fn page_links(path: str, page: u64, per_page: u64, total: u64) -> html.Html {
+    let back = if page > 1 { html"<a href='$path?page=${page - 1}'>Previous</a>" } else { html"" }
+    let on = if page * per_page < total { html"<a href='$path?page=${page + 1}'>Next</a>" } else { html"" }
+    html"<nav class='pages' aria-label='Pages'>$back $on</nav>"
+}
+"#
+
+/// Every colour pair here has a contrast of at least 4.5 to 1.
+priv const APP_CSS: str = r#":root { color-scheme: light dark; --edge: light-dark(#767676, #8c8c8c); --bad: light-dark(#a8071a, #ff9c9c); --accent: light-dark(#a8071a, #ff9c9c); }
+* { box-sizing: border-box; }
+body { margin: 0; font: 1rem/1.5 system-ui, sans-serif; }
+main { max-width: 48rem; margin-inline: auto; padding: 1.5rem; }
+a { color: var(--accent); }
+table { width: 100%; border-collapse: collapse; }
+.scroll { overflow-x: auto; }
+th, td { padding: 0.5rem; text-align: start; border-block-end: 1px solid var(--edge); overflow-wrap: anywhere; }
+dt { font-weight: 600; }
+dd { margin: 0 0 1rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+.field { display: flex; flex-direction: column; gap: 0.25rem; margin-block-end: 1.5rem; }
+.check { display: flex; align-items: center; gap: 0.5rem; }
+input, select, textarea, button { font: inherit; font-size: max(1rem, 1em); }
+input:not([type="checkbox"]), select, textarea { width: 100%; min-height: 3rem; padding: 0.5rem 0.75rem; border: 1px solid var(--edge); border-radius: 0.25rem; }
+input[type="checkbox"] { width: 1.5rem; height: 1.5rem; accent-color: var(--accent); }
+[aria-invalid="true"] { border: 2px solid var(--bad); }
+.error { margin: 0; color: var(--bad); font-weight: 600; }
+button, .button { display: inline-block; margin-inline-end: 0.5rem; min-height: 3rem; padding: 0.65rem 1.25rem; border: 1px solid var(--edge); border-radius: 0.25rem; cursor: pointer; }
+summary { padding-block: 0.75rem; cursor: pointer; }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+.notice { padding: 0.75rem 1rem; border: 1px solid var(--edge); border-radius: 0.25rem; }
+.pages { display: flex; gap: 1rem; margin-block: 1rem; }
+"#
+
+priv const VIEWS: str = r#"namespace NAME
+
+pub fn TABLE_page(list: hemo.Page<Thing>) -> html.Html {
+    let rows = html.each(list.items, |item| html"""
+        <tr><td><a href="/TABLE/${item.id}">${item.id}</a></td>CELLS</tr>
+        """)
+    html"""
+        <p><a class="button" href="/TABLE/new">New LABEL</a></p>
+        <div class="scroll"><table>
+        <thead><tr><th scope="col">ID</th>HEADS</tr></thead>
+        <tbody>$rows</tbody>
+        </table></div>
+        ${page_links("/TABLE", list.page, list.per_page, list.total)}
+        """
+}
+
+pub fn FILE_page(item: Thing) -> html.Html {
+    html"""
+        <dl>DETAILS</dl>
+        <p><a class="button" href="/TABLE/${item.id}/edit">Edit</a> <a href="/TABLE">All LABELS</a></p>
+        <details><summary>Delete</summary>
+        <form method="post" action="/TABLE/${item.id}/delete">
+        <p>This can't be undone.</p>
+        <button type="submit">Delete LABEL</button>
+        </form></details>
+        """
+}
+
+/// The form for a new LABEL, or to change one: `action` is where it is sent.
+pub fn FILE_form(form: hemo.Form, action: str, button: str) -> html.Html {
+    html"""
+        <form method="post" action="$action">
+        CONTROLS
+        <button type="submit">$button</button> <a href="/TABLE">Cancel</a>
+        </form>
+        """
+}
+"#
+
+priv const PAGES: str = r#"namespace NAME
+
+/// Browsers send forms with POST only, so changing and deleting have addresses of their own.
+@derive(http.Api)
+pub service Things {
+    @http.get(path: "/", body_plan: .Worker)
+    fn index(page: Option<u64>) -> http.Response fails { hemo.Error }
+
+    @http.get(path: "/new", body_plan: .Worker)
+    fn blank() -> http.Response fails { hemo.Error }
+
+    @http.post(path: "/", body_plan: .Worker)
+    @http.request(req)
+    fn create(req: http.Request) -> http.Response fails { hemo.Error }
+
+    @http.get(path: "/{id}", body_plan: .Worker)
+    fn show(id: i64) -> http.Response fails { hemo.Error }
+
+    @http.get(path: "/{id}/edit", body_plan: .Worker)
+    fn edit(id: i64) -> http.Response fails { hemo.Error }
+
+    @http.post(path: "/{id}", body_plan: .Worker)
+    @http.request(req)
+    fn update(id: i64, req: http.Request) -> http.Response fails { hemo.Error }
+
+    @http.post(path: "/{id}/delete", body_plan: .Worker)
+    fn delete(id: i64) -> http.Response fails { hemo.Error }
+}
+
+/// What the form says. Anything wrong with it is noted in the form.
+priv fn read_FILE(mut form: hemo.Form) -> ThingInputREADER {
+READS}
+
+priv fn form_of_FILE(item: Thing) -> hemo.Form {
+    hemo.Form.new()FILLED
+}
+
+pub layer Things.Live: Things needs { sql.Db, hemo.Current } {
+    fn index(page: Option<u64>) -> http.Response fails { hemo.Error } {
+        let list = hemo.all<Thing>().page(page ?? 1)?
+        hemo.page(200, layout("TITLES", TABLE_page(list)))?
+    }
+    fn blank() -> http.Response fails { hemo.Error } {
+        hemo.page(200, layout("New LABEL", FILE_form(hemo.Form.new(), "/TABLE", "Create LABEL")))?
+    }
+    fn create(req: http.Request) -> http.Response fails { hemo.Error } {
+        let form = hemo.read_form(req)?
+        let input = read_FILE(mut form)QUESTION
+        if !form.valid(input) {
+            return hemo.page(422, layout("New LABEL", FILE_form(form, "/TABLE", "Create LABEL")))?
+        }
+        let item = hemo.create<Thing, ThingInput>(input)?
+        hemo.redirect("/TABLE/${item.id}", "The LABEL was created.")?
+    }
+    fn show(id: i64) -> http.Response fails { hemo.Error } {
+        let item = hemo.find<Thing, i64>(id)?
+        hemo.page(200, layout("TITLE ${item.id}", FILE_page(item)))?
+    }
+    fn edit(id: i64) -> http.Response fails { hemo.Error } {
+        let item = hemo.find<Thing, i64>(id)?
+        hemo.page(200, layout("Edit LABEL", FILE_form(form_of_FILE(item), "/TABLE/$id", "Save LABEL")))?
+    }
+    fn update(id: i64, req: http.Request) -> http.Response fails { hemo.Error } {
+        let form = hemo.read_form(req)?
+        let input = read_FILE(mut form)QUESTION
+        if !form.valid(input) {
+            return hemo.page(422, layout("Edit LABEL", FILE_form(form, "/TABLE/$id", "Save LABEL")))?
+        }
+        let _ = hemo.update<Thing, i64, ThingInput>(id, input)?
+        hemo.redirect("/TABLE/$id", "The LABEL was saved.")?
+    }
+    fn delete(id: i64) -> http.Response fails { hemo.Error } {
+        hemo.delete<Thing, i64>(id)?
+        hemo.redirect("/TABLE", "The LABEL was deleted.")?
+    }
+}
+"#
+
+priv const PAGES_TESTS: str = r#"namespace NAME
+
+test "TABLE: create, read, change and delete in a browser" {
+    provide { hemo.TestPlatform } {
+        let url = hemo.test_url()?
+        provide { hemo.TestDatabase(url, migrations()), Application, hemo.Testing } {
+            let made = hemo.testing.submit("/TABLE", [SENT])
+            assert made.status == 303
+            let page = (made.header("Location") ?? "").to_owned()
+
+            assert hemo.testing.get(page).status == 200
+            assert hemo.testing.get("$page/edit").status == 200
+            assert hemo.testing.get("/TABLE").body_text()?.contains("href=\"$page\"")
+            assert hemo.testing.submit(page, [SENT]).status == 303
+            assert hemo.testing.submit("$page/delete", []).status == 303
+            assert hemo.testing.get(page).status == 404
+        }
+    }
+}
+WRONG"#
+
+priv const CHILD_PAGES_TESTS: str = r#"namespace NAME
+
+test "TABLE: a parent that doesn't exist is refused beside its field" {
+    provide { hemo.TestPlatform } {
+        let url = hemo.test_url()?
+        provide { hemo.TestDatabase(url, migrations()), Application, hemo.Testing } {
+            assert hemo.testing.get("/TABLE").status == 200
+            assert hemo.testing.get("/TABLE/new").status == 200
+            let refused = hemo.testing.submit("/TABLE", [SENT])
+            assert refused.status == 422 && refused.body_text()?.contains("exist</p>")
+        }
+    }
+}
+"#
+
+priv const WRONG: str = r#"
+test "TABLE: an empty form comes back with its errors" {
+    provide { hemo.Database.None, Application, hemo.Testing } {
+        let refused = hemo.testing.submit("/TABLE", [])
+        assert refused.status == 422 && refused.body_text()?.contains("id=\"FIRST-error\"")
+    }
+}
+"#

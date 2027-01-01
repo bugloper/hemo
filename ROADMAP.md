@@ -2,19 +2,19 @@
 
 The [vision](docs/HEMO_VISION.md) is a whole platform. This is the order to build it in. Each step is useful alone, and finished only when its exit test passes. No dates: Blood changes too fast for them to mean anything.
 
-**Built:** the framework's core (requests, data, accounts, jobs, mail, files, errors and monitoring) and deploying to one server. What exactly was tested is in the [status table](#capability-status).
+**Built:** the framework's core (requests, HTML pages, data, accounts, jobs, mail, files, errors and monitoring) and deploying to one server. What exactly was tested is in the [status table](#capability-status).
 
 ## Next: finish the framework (F)
 
 | Step | Scope | Exit test |
 |---|---|---|
-| **F1. Pages** | Layouts and partials, static files from `public/`, form helpers that show validation errors, messages after a redirect, `generate scaffold --html` | A scaffolded site creates, edits and deletes in a browser, with errors shown beside their fields |
+| **F1. Pages** (built) | Layouts and partials, static files from `public/`, form helpers that show validation errors, messages after a redirect, `generate scaffold --html` | A scaffolded site creates, edits and deletes in a browser, with errors shown beside their fields |
 | **F2. APIs** | OpenAPI description, rate limits per route, access from other sites (CORS) | A client made from the description passes its tests; limits hold under load |
 | **F3. Live** | Server-sent events, and WebSockets if Blood allows | 1,000 open connections don't starve ordinary requests, and survive a deploy by reconnecting |
 | **F4. Comfort** | `hemo dev` with restart on change, associations, email templates and attachments, translations | The example app uses each |
 | **F5. Connections** | TLS to Postgres, a real mail provider, Git dependency instead of a copied framework | Each tried against the real thing |
 
-## Then: the platform (P), waiting for review
+## Then: the platform (P)
 
 | Step | Scope | Needs | Exit test |
 |---|---|---|---|
@@ -34,7 +34,7 @@ Why this order:
 - **Signing before pipelines.** Automating deploys before the server can check them would make a break-in faster.
 - **Clouds after that.** Each needs a paid account that is tested again and again. Without one it stays labelled untested.
 
-**First milestone: F1, then P1.** F1 finishes what makes hemo a web framework rather than an API framework. P1 closes the gaps that could lose someone's data.
+**First milestone: F1, then P1.** F1, now built, makes hemo a web framework rather than an API framework. P1 closes the gaps that could lose someone's data.
 
 ## Capability status
 
@@ -85,8 +85,8 @@ Why this order:
 | Hardened profile | Tested in CI on x64, and on a local arm64 VM: from inside the app's sandbox a shell didn't start and the internet couldn't be reached, extra SSH openings were found and closed, and it switched off and on with the app running. Not tried: a rented server, or an S3 destination |
 | Creating a server on DigitalOcean: `hemo infra` | Creating, changing and destroying are tested in CI with the real provider plugin against a stand-in API. **Not tried with a real account** |
 | Restoring a backup with a command | Not started. `hemo backup check` proves that one restores |
-| HTML layouts, static files, form helpers | Not started |
-| Registry, signed releases, secrets manager, pipelines, platform dashboard | Not started; [proposed](docs/PLATFORM_ARCHITECTURE.md) |
+| HTML pages: layout, `public/`, forms, messages, `--html` scaffolds | Tested. Checked in Chrome on macOS: a scaffolded site created, changed and deleted a record, with errors beside their fields. In CI a deployed app serves `public/` and a form. Error pages are still JSON |
+| Registry, signed releases, secrets manager, pipelines, platform dashboard | Not started; [planned](docs/PLATFORM_ARCHITECTURE.md) |
 | Several servers, managed databases, other providers | Not started |
 | Uploads, files in a folder | Tested, with 20,000 damaged forms; on a deployed server in CI |
 | Files in S3 | Signing tested; checked live against rclone's S3 server. Not tried: AWS, R2 or another provider |

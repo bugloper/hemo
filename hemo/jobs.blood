@@ -106,7 +106,7 @@ priv fn attempt(c: Claimed, boot_id: u64, env: Env, url: str) -> Option<str> nee
     let started = std.sys.Clock.now()
     Recorder.begin("")
     // Job ids and request numbers both count up from 1, so the top bit keeps them apart.
-    let context = Context { boot_id, number: c.id.to_u64() | 0x8000_0000_0000_0000, env, url: url.clone() }
+    let context = Context { boot_id, number: c.id.to_u64() | 0x8000_0000_0000_0000, env, url: url.clone(), notice: .None }
     let id = context.request_id()
     let job = Job { id: c.id, name: c.name.clone(), attempt: c.attempts, input: c.input.clone(), context }
     let failure: Option<str> = if job.name == MAIL_JOB {

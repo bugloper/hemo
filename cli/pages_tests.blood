@@ -1,0 +1,23 @@
+namespace hemo_cli
+
+test "an HTML scaffold brings the shared layout once, and lets the app write HTML" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        seed_app()?
+        std.sys.write_text("package.blood", PACKAGE)?
+        let first = new_pages("BlogPost", ["title:str", "views:i64?", "done:bool?"])?
+        assert first.contains("app/views/layout.blood") && first.contains("public/app.css")
+        let form = std.sys.Fs.read_text("app/views/blog_posts.blood")?
+        assert form.contains("form.text_field(\"title\", \"Title\", true)") && form.contains("New blog post")
+        std.sys.write_text("public/app.css", "mine")?
+        let second = new_pages("Comment", ["blog_post:references"])?
+        assert !(second.contains("public/app.css")) && std.sys.Fs.read_text("public/app.css")? == "mine"
+        assert std.sys.Fs.read_text("app/controllers/comments.blood")?.contains("hemo.exists<BlogPost, i64>(input.blog_post_id)?")
+        assert std.sys.Fs.read_text("package.blood")?.split("name: \"html\"").len() == 2
+        assert (try { new_pages("BlogPost", ["title:str"])?; false } catch { Refused { .. } => true, _ => false })
+    }
+}
+
+test "what a field's label says" {
+    assert parse_fields(["due_on:str"])?[0].label() == "Due on"
+    assert parse_fields(["board:references"])?[0].label() == "Board"
+}

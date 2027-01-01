@@ -295,7 +295,7 @@ pub fn setup(environment: str, first_user: str, check: bool) -> u8 needs { std.s
     program(argv)
 }
 
-/// Tests, builds and sends the last commit, then lets the server switch to it.
+/// Tests, builds and sends the last commit with its `public/` folder, then lets the server switch to it.
 pub fn deploy(environment: str) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Refused, std.sys.IoError, std.Malformed } {
     let t = reach(environment)?
     if !capture(["git", "status", "--porcelain"])?.is_empty() { fail Refused { why: "commit your changes first, so that a release can be traced to a commit" } }
@@ -307,6 +307,13 @@ pub fn deploy(environment: str) -> u8 needs { std.sys.Clock, std.sys.Env, std.sy
     let clang = "${tools("install-linux-builder.sh")?}/zig/bin/$arch-unknown-linux-gnu-clang"
     let built = "$STATE/${t.app}-linux-$system"
     must(["env", "BLOOD_CC=$clang", "blood", "build", "--release", "--target", "linux-$system", "-o", built.clone()], "the build failed; nothing was changed on the server")?
+    // What is in the commit, and nothing else that lies in public/.
+    if !capture(["git", "ls-files", "--", "public"])?.is_empty() {
+        let program_file = "$STATE/app"
+        std.sys.Fs.rename(built, program_file)?
+        built = "$STATE/${t.app}-linux-$system.tar"
+        must(["git", "archive", "--format=tar", "--add-file=$program_file", "-o", built.clone(), "HEAD", "public"], "packing the release failed; nothing was changed on the server")?
+    }
     let sum = std.text.to_hex(std.crypto.sha256(std.sys.Fs.read(built)?).to_vec())
 
     let id = "${timestamp()}-$commit"

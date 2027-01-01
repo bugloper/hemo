@@ -1,6 +1,6 @@
 # Platform architecture
 
-Status: **proposal, waiting for review,** except where "today" is stated. The web framework's own design is in [ARCHITECTURE.md](../ARCHITECTURE.md). This document replaces the earlier `docs/INFRASTRUCTURE.md`.
+Status: **planned, accepted on 2027-01-01, and not built,** except where "today" is stated. The web framework's own design is in [ARCHITECTURE.md](../ARCHITECTURE.md). This document replaces the earlier `docs/INFRASTRUCTURE.md`.
 
 ## Today
 
@@ -19,7 +19,7 @@ your machine                                   one Ubuntu server per app, or one
 
 There is no hemo server, agent or account. A release is one native binary, built and tested on your machine and copied over SSH.
 
-## Proposed
+## Planned
 
 The same, plus one **optional** machine: the platform server.
 

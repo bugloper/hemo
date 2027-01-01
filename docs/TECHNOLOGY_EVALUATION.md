@@ -1,6 +1,6 @@
 # Technology evaluation
 
-Status: **proposal, waiting for review.** Versions, licences and activity were read from GitHub on 2027-01-01. Everything about size comes from documentation or reviews, not from our own measurements. **Before any tool is adopted, its memory, disk and upgrade are measured on a test server.**
+Status: **accepted on 2027-01-01.** Versions, licences and activity were read from GitHub on 2027-01-01. Everything about size comes from documentation or reviews, not from our own measurements. **Before any tool is adopted, its memory, disk and upgrade are measured on a test server.**
 
 ## Choices
 

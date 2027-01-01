@@ -73,6 +73,34 @@ Every route needs `body_plan: .Worker`. Without it an action would block the eve
 
 `hemo.Current.request_id()` returns the request's ID inside an action that declares `needs { hemo.Current }`.
 
+## Pages
+
+`hemo generate scaffold Post title:str 'body:str?' --html` makes the same thing for people with a browser: pages to list, read, create, change and delete posts, with each error beside its field. Without `--html` you get a JSON API.
+
+| In | Is |
+|---|---|
+| `app/views/layout.blood` | The page around every view. The first `--html` scaffold adds it |
+| `app/views/posts.blood` | The views. A view or a partial is a function that returns `html.Html` |
+| `public/` | Files served as they are: `public/app.css` is at `/app.css`. Restart after adding one at the top level |
+
+```blood
+fn create(req: http.Request) -> http.Response fails { hemo.Error } {
+    let form = hemo.read_form(req)?
+    let input = PostInput { title: form.text("title"), stars: form.int("stars") }
+    if !form.valid(input) { return hemo.page(422, layout("New post", post_form(form, "/posts", "Create post")))? }
+    let post = hemo.create<Post, PostInput>(input)?
+    hemo.redirect("/posts/${post.id}", "The post was created.")?
+}
+```
+
+- **Text is escaped** by Blood's `html"..."`, whatever it contains.
+- **A form keeps what was typed** and what is wrong with it. `form.text_field("title", "Title")` shows both; there are also `number_field`, `text_area`, `checkbox`, `select` and `password_field`. `form.valid` runs the input's `hemo.Validate` rules, and `form.add_error` adds your own.
+- **A message after a redirect** is in `hemo.Current.notice()` on the next page, once. It travels in a cookie that the browser's owner can change, so never decide anything by it.
+- **`hemo.redirect`** only leads to this app.
+- **Styles and scripts** must be files in `public/`: the default `Content-Security-Policy` refuses inline ones.
+
+Not there yet: pages for errors such as 404, which are still JSON, and pages for `hemo generate auth`.
+
 ## Data
 
 Models are plain structs. Queries run only when you ask, and there is no lazy loading.

@@ -1,0 +1,196 @@
+/// Pages for browsers: HTML answers, redirects with a message, and forms that show what is wrong.
+namespace hemo
+
+/// The cookie that carries a message to the page after a redirect.
+priv const NOTICE: str = "notice"
+priv const NOTICE_SECONDS: u64 = 60
+
+priv fn notice_in(env: Env, req: http.Request) -> Option<str> {
+    let .Some(cookies) = req.header("Cookie") else { return .None }
+    let .Some(value) = http.Cookie.get(cookies, cookie_name(env, NOTICE)) else { return .None }
+    let text: str = ""
+    std.url.decode_component(value, mut text) catch { std.Malformed { .. } => return .None }
+    if text.is_empty() { .None } else { .Some(text) }
+}
+
+/// Adds the cookie with `text`, or removes it if `text` is empty.
+priv fn with_notice(move response: http.Response, text: str) -> http.Response needs { Current } fails { Error } {
+    let value: str = ""
+    std.url.encode_component(mut value, text)
+    let options = http.CookieOptions { secure: Current.env() is .Production, max_age: .Some(if text.is_empty() { 0 } else { NOTICE_SECONDS }) }
+    let .Some(cookie) = http.Cookie.format(cookie_name(Current.env(), NOTICE), value, options) else { fail .Internal }
+    response.with_added_header("Set-Cookie", cookie).with_header("Cache-Control", "no-store")
+}
+
+/// Answers with a page. If `Current.notice()` had a message, this is the page that showed it, so it
+/// is forgotten.
+pub fn page(status: u16, move body: html.Html) -> http.Response needs { Current } fails { Error } {
+    let response = http.Response.html(status, move body)
+    if Current.notice() is .None { return response }
+    with_notice(move response, "")?
+}
+
+/// Sends the browser to `path` on this app with a GET, which is how to answer a form that worked:
+/// reloading the next page then doesn't send the form again. That page finds `notice`, a short
+/// sentence, in `Current.notice()`. A path that leads to another site is refused with 400.
+pub fn redirect(path: str, notice: str = "") -> http.Response needs { Current } fails { Error } {
+    let _ = html.Url.parse_local(path) catch { _ => fail .BadRequest }
+    let response = http.Response.empty(303).with_header("Location", path)
+    if notice.is_empty() { return response }
+    with_notice(move response, notice)?
+}
+
+/// What someone typed into a form, and what is wrong with it. Rendering it again keeps both.
+pub struct Form { priv values: Vec<(str, str)>, priv errors: Errors }
+
+/// An empty form.
+pub fn Form.new() -> Form { Form { values: [], errors: Errors { items: [] } } }
+
+/// The form with a value already in field `name`, for editing what exists.
+pub fn Form.with(move f: Form, name: str, value: str) -> Form {
+    f.values.push((name.clone(), value.clone()))
+    f
+}
+
+/// Reads the form in a request, or answers 400. `read_upload_form` reads one with files.
+pub fn read_form(req: http.Request) -> Form fails { Error } {
+    if !std.text.lower(req.header("Content-Type") ?? "").starts_with("application/x-www-form-urlencoded") { fail .BadRequest }
+    let body = std.bytes.to_str(req.body_bytes()) catch { std.Malformed { .. } => fail .BadRequest }
+    Form { values: http.Form.parse(body), errors: Errors { items: [] } }
+}
+
+/// The text in field `name`; empty if the browser didn't send it. Browsers end lines with `\r\n`,
+/// which becomes `\n`.
+pub fn Form.text(f: Form, name: str) -> str { (http.Form.get_cloned(f.values, name) ?? "").replace("\r\n", "\n") }
+
+/// The text in field `name`, or `.None` if it is blank.
+pub fn Form.optional_text(f: Form, name: str) -> Option<str> {
+    let text = f.text(name)
+    if text.trim().is_empty() { .None } else { .Some(text) }
+}
+
+/// The whole number in field `name`. If there is none, the form is invalid and this is 0.
+pub fn Form.int(mut f: Form, name: str) -> i64 {
+    let n = f.optional_int(name)
+    if n is .None { f.required(name) }
+    n ?? 0
+}
+
+pub fn Form.optional_int(mut f: Form, name: str) -> Option<i64> {
+    let text = f.text(name).trim().clone()
+    if text.is_empty() { return .None }
+    let n: Option<i64> = try std.num.parse_i64(text)
+    if n is .None { f.add_error(name, "must be a whole number") }
+    n
+}
+
+/// The number in field `name`. If there is none, the form is invalid and this is 0.
+pub fn Form.float(mut f: Form, name: str) -> f64 {
+    let n = f.optional_float(name)
+    if n is .None { f.required(name) }
+    n ?? 0.0
+}
+
+pub fn Form.optional_float(mut f: Form, name: str) -> Option<f64> {
+    let text = f.text(name).trim().clone()
+    if text.is_empty() { return .None }
+    let n: Option<f64> = try std.num.parse_f64(text)
+    if n is .Some(x) && x.is_finite() { return n }
+    f.add_error(name, "must be a number")
+    .None
+}
+
+/// Whether the checkbox `name` is ticked. Browsers leave out one that isn't.
+pub fn Form.ticked(f: Form, name: str) -> bool { f.text(name) == "true" }
+
+/// The answer to a yes or no question that can stay open.
+pub fn Form.optional_bool(f: Form, name: str) -> Option<bool> {
+    match f.text(name) { "true" => .Some(true), "false" => .Some(false), _ => .None }
+}
+
+/// Text that isn't a number already has its error.
+priv fn Form.required(mut f: Form, name: str) {
+    if f.text(name).trim().is_empty() { f.add_error(name, "can't be blank") }
+}
+
+pub fn Form.add_error(mut f: Form, name: str, message: str) { f.errors.check(name, false, message) }
+
+/// What is wrong with field `name`.
+pub fn Form.error(f: Form, name: str) -> Option<str> {
+    for e in f.errors.items { if e.field == name { return .Some(e.message.clone()) } }
+    .None
+}
+
+/// Checks the input made from this form by its own rules too. True if nothing is wrong.
+pub fn Form.valid<T: Validate>(mut f: Form, input: T) -> bool {
+    Validate.validate(input, mut f.errors)
+    f.errors.items.is_empty()
+}
+
+/// Ties a control to its label and its error. The first field with an error gets the cursor, so
+/// that a screen reader says what is wrong.
+priv fn Form.attrs(f: Form, name: str, required: bool) -> html.Attrs {
+    let wrong = f.error(name) is .Some(_)
+    let first = f.errors.items.len() > 0 && f.errors.items[0].field == name
+    html.Attrs.new().set("id", name).set("name", name).flag("required", required)
+        .set_if_some("aria-invalid", if wrong { .Some("true") } else { .None })
+        .set_if_some("aria-describedby", if wrong { .Some("$name-error") } else { .None })
+        .flag("autofocus", first)
+}
+
+priv fn Form.label(name: str, label: str, required: bool) -> html.Html {
+    let star = if required { html" <span aria-hidden=\"true\">*</span>" } else { html"" }
+    html"<label for=\"$name\">$label$star</label>"
+}
+
+priv fn Form.message(f: Form, name: str, label: str) -> html.Html {
+    let .Some(why) = f.error(name) else { return html"" }
+    html"<p class=\"error\" id=\"$name-error\">$label $why</p>"
+}
+
+priv fn Form.input(f: Form, name: str, label: str, required: bool, more: html.Attrs) -> html.Html {
+    let attrs = f.attrs(name, required).set("value", f.text(name)).merge(more)
+    html"<div class=\"field\">${Form.label(name, label, required)}<input $attrs>${f.message(name, label)}</div>"
+}
+
+/// One line of text. `kind` is the input's type, such as `email` or `date`.
+pub fn Form.text_field(f: Form, name: str, label: str, required: bool = false, kind: str = "text") -> html.Html {
+    f.input(name, label, required, html.Attrs.new().set("type", kind))
+}
+
+/// A new password. What was typed isn't sent back.
+pub fn Form.password_field(f: Form, name: str, label: str) -> html.Html {
+    f.input(name, label, true, html.Attrs.new().set("type", "password").set("value", ""))
+}
+
+/// A number; `step` is `1` for whole ones and `any` for all.
+pub fn Form.number_field(f: Form, name: str, label: str, required: bool = false, step: str = "1") -> html.Html {
+    f.input(name, label, required, html.Attrs.new().set("type", "number").set("step", step))
+}
+
+/// Several lines of text.
+pub fn Form.text_area(f: Form, name: str, label: str, required: bool = false) -> html.Html {
+    let attrs = f.attrs(name, required).set("rows", "6")
+    // A browser drops one line break after the tag, so this adds one to lose.
+    html"<div class=\"field\">${Form.label(name, label, required)}<textarea $attrs>\n${f.text(name)}</textarea>${f.message(name, label)}</div>"
+}
+
+pub fn Form.checkbox(f: Form, name: str, label: str) -> html.Html {
+    let attrs = f.attrs(name, false).set("type", "checkbox").set("value", "true").flag("checked", f.ticked(name))
+    html"<div class=\"field\"><div class=\"check\"><input $attrs>${Form.label(name, label, false)}</div>${f.message(name, label)}</div>"
+}
+
+/// A choice from `options`: what is sent, and what is shown.
+pub fn Form.select(f: Form, name: str, label: str, options: [(str, str)], required: bool = false) -> html.Html {
+    let attrs = f.attrs(name, required)
+    let chosen = f.text(name)
+    // A template refuses nested HTML inside `select`, so this builds it as elements.
+    let control = html.build(|mut b| {
+        b.element_with("select", |mut t| { t.attrs(attrs) }, |mut b| {
+            for o in options {
+                b.element_with("option", |mut t| { t.attr("value", o.0); t.flag("selected", o.0 == chosen) }, |mut b| { b.text(o.1) })
+            }
+        })
+    })
+    html"<div class=\"field\">${Form.label(name, label, required)}$control${f.message(name, label)}</div>"
+}

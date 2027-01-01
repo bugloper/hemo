@@ -9,8 +9,9 @@ pub struct Context {
     priv env: Env,
     /// `APP_URL`.
     priv url: str,
+    /// What `hemo.redirect` left for this page to say.
+    priv notice: Option<str>,
 }
-
 
 /// The id sent to the client as `X-Request-Id` and written on the request's log line.
 pub fn Context.request_id(c: Context) -> str {
@@ -38,10 +39,13 @@ pub service Current {
     fn env() -> Env
     /// A link to `path` on this app, for emails. It comes from `APP_URL`, because what a request says about its own address can be forged.
     fn link(path: str) -> str
+    /// The message that `hemo.redirect` left for this page, if any.
+    fn notice() -> Option<str>
 }
 
 pub layer Current.Of(context: Context): Current {
     fn request_id() -> str { context.request_id() }
     fn env() -> Env { context.env }
     fn link(path: str) -> str { "${context.url}$path" }
+    fn notice() -> Option<str> { context.notice.clone() }
 }

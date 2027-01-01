@@ -48,6 +48,7 @@ cd "$(mktemp -d)"
 cd shop
 blood pkg lock
 "$hemo" generate scaffold Post title:str
+"$hemo" generate scaffold Page title:str --html
 "$hemo" generate controller Uploads
 cat > app/controllers/uploads.blood <<'BLOOD'
 namespace shop
@@ -105,6 +106,8 @@ git init -q && git add -A && git -c user.name=ci -c user.email=ci@localhost comm
 "$hemo" deploy production
 
 site() { curl -fsSk --resolve shop.localhost:443:127.0.0.1 "$@"; }
+site https://shop.localhost/app.css | cmp - public/app.css || fail "public/ isn't served"
+site -H "Origin: https://shop.localhost" -d title=Hi -o /dev/null -w '%{http_code} %{redirect_url}\n' https://shop.localhost/pages | grep '^303 https://shop.localhost/pages/1$' || fail "a form didn't work"
 head -c 300000 /dev/urandom > ../upload
 site -F "file=@../upload" https://shop.localhost/uploads; echo
 
@@ -116,6 +119,12 @@ git -c user.name=ci -c user.email=ci@localhost commit -q --allow-empty -m two
 printf '#!/bin/sh\n[ "$1" = db ] || { echo "I am broken"; exit 1; }\n' > ../broken
 if ssh -o UserKnownHostsFile=infra/.state/known_hosts "$admin@127.0.0.1" sudo hemo-release shop deploy \
     20990101000000-abcdef0 "$(sha256sum ../broken | cut -d' ' -f1)" "$(realpath ../broken)" > ../broken.log 2>&1; then fail "a broken release was accepted"; fi
+# An archive can't bring a link to something else on the server.
+mkdir -p ../evil/public && cp ../broken ../evil/app && ln -s /etc/shadow ../evil/public/shadow.txt
+tar -cf ../evil.tar -C ../evil app public
+if ssh -o UserKnownHostsFile=infra/.state/known_hosts "$admin@127.0.0.1" sudo hemo-release shop deploy \
+    20990101000001-abcdef0 "$(sha256sum ../evil.tar | cut -d' ' -f1)" "$(realpath ../evil.tar)" > ../evil.log 2>&1; then fail "an archive with a link was accepted"; fi
+grep -q "isn't a release" ../evil.log || fail "an archive with a link was refused for another reason"
 # The hardened sandbox doesn't even start it, because it's a shell script.
 [ -n "$hardened" ] || grep -q "I am broken" ../broken.log || fail "a broken release's output wasn't shown"
 wait "$load" || { cat ../load.log; fail "requests were lost"; }

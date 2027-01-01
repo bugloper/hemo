@@ -238,6 +238,73 @@ pub fn new_scaffold(raw: str, specs: [str]) -> Vec<str> needs { std.sys.Fs, std.
     p.write()?
 }
 
+/// Lets the app use Blood's `html` package itself. Apps made before pages existed don't list it.
+priv fn allow_html() needs { std.sys.Fs } fails { Refused, std.sys.IoError, std.Malformed } {
+    let text = std.sys.Fs.read_text("package.blood")?
+    if text.contains("name: \"html\"") { return }
+    let at = text.find("        Dep { name: \"http\"") catch {
+        NotFound {} => fail Refused { why: "package.blood doesn't list `http` as `hemo new` wrote it; add `Dep { name: \"html\", source: .Blood }` to its deps by hand" },
+    }
+    std.sys.write_text("package.blood", "${text[0..at]}        Dep { name: \"html\", source: .Blood }\n${text[at..text.len()]}")?
+}
+
+/// Adds a model, and pages to list, read, create, change and delete it in a browser.
+pub fn new_pages(raw: str, specs: [str]) -> Vec<str> needs { std.sys.Fs, std.sys.Clock } fails { Refused, std.sys.IoError, std.Malformed } {
+    let thing = type_name(raw, "model")?
+    let fields = parse_fields(specs)?
+    let file = to_file_name(thing)
+    let table = plural(file)
+    let things = type_name(table, "controller")?
+    let label = file.replace("_", " ")
+    let p = open_app()?
+    p.model(thing, fields)?
+    p.mount(things, table)?
+
+    let heads: str = ""
+    let cells: str = ""
+    let details: str = ""
+    let controls: str = ""
+    let reads: str = ""
+    let parents: str = ""
+    let filled: str = ""
+    let sent: str = ""
+    let first: Option<str> = .None
+    for f in fields {
+        heads.push("<th scope=\"col\">${f.label()}</th>")
+        cells.push("<td>$${item.${f.name}}</td>")
+        details.push("<dt>${f.label()}</dt><dd>$${item.${f.name}}</dd>")
+        controls.push("${if controls.is_empty() { "" } else { "\n        " }}$${${f.control()}}")
+        reads.push("        ${f.name}: ${f.from_form()},\n")
+        filled.push(".with(\"${f.name}\", ${f.to_form()})")
+        sent.push("${if sent.is_empty() { "" } else { ", " }}${f.sent()}")
+        if first is .None && !f.optional && !(f.kind is .Bool) { first = .Some(f.name.clone()) }
+        if f.kind is .Reference {
+            let parent = type_name(f.name[0..f.name.len() - 3], "model")?
+            let id = if f.optional { "input.${f.name} is .Some(id) && !hemo.exists<$parent, i64>(id)?" } else { "!hemo.exists<$parent, i64>(input.${f.name})?" }
+            parents.push("    if $id { form.add_error(\"${f.name}\", \"doesn't exist\") }\n")
+        }
+    }
+    let child = !parents.is_empty()
+    let input = if child { "    let input = ${thing}Input {\n$reads    }\n$parents    input\n" } else { "    ${thing}Input {\n$reads    }\n" }
+    p.add("app/controllers/$table.blood", PAGES
+        .replace("READER", if child { " needs { sql.Db } fails { hemo.Error }" } else { "" })
+        .replace("READS", input).replace("QUESTION", if child { "?" } else { "" }).replace("FILLED", filled)
+        .replace("TITLES", capital(table.replace("_", " "))).replace("TITLE", capital(label)).replace("LABEL", label)
+        .replace("FILE", file).replace("TABLE", table).replace("Things", things).replace("Thing", thing))?
+    p.add("app/views/$table.blood", VIEWS
+        .replace("CELLS", cells).replace("HEADS", heads).replace("DETAILS", details).replace("CONTROLS", controls)
+        .replace("LABELS", table.replace("_", " ")).replace("LABEL", label)
+        .replace("FILE", file).replace("TABLE", table).replace("Thing", thing))?
+    let wrong = if first is .Some(name) && !child { WRONG.replace("FIRST", name) } else { "" }
+    p.add("app/controllers/${table}_tests.blood", (if child { CHILD_PAGES_TESTS } else { PAGES_TESTS })
+        .replace("WRONG", wrong).replace("SENT", sent).replace("TABLE", table))?
+    // The first pages bring the layout that all of them share.
+    if !std.sys.Fs.exists("app/views/layout.blood")? { p.add("app/views/layout.blood", LAYOUT)? }
+    if !std.sys.Fs.exists("public/app.css")? { p.add("public/app.css", APP_CSS)? }
+    allow_html()?
+    p.write()?
+}
+
 /// Adds accounts: sign up, log in, verify an address, reset a password, and API tokens.
 pub fn new_auth() -> Vec<str> needs { std.sys.Fs, std.sys.Clock } fails { Refused, std.sys.IoError, std.Malformed } {
     let p = open_app()?

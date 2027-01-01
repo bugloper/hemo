@@ -21,6 +21,9 @@ trap cleanup EXIT
 cd "$app"
 blood pkg lock
 "$hemo" generate scaffold Post title:str 'body:str?'
+"$hemo" generate scaffold Book title:str 'pages:i64?' 'rating:f64?' done:bool 'lent:bool?' --html
+"$hemo" generate scaffold Note book:references text:str --html
+echo "User-agent: *" > public/robots.txt
 "$hemo" generate auth
 blood check --all-errors
 # An app with an older hemo gets this one back.
@@ -41,6 +44,10 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do
 done
 curl -fsS "http://127.0.0.1:$PORT/ready"; echo
 curl -fsS -H 'content-type: application/json' -d '{"title":"Hi","body":null}' "http://127.0.0.1:$PORT/posts"; echo
+curl -fsS "http://127.0.0.1:$PORT/app.css" | cmp - public/app.css
+curl -fsS "http://127.0.0.1:$PORT/robots.txt" | cmp - public/robots.txt
+curl -sS -d title= "http://127.0.0.1:$PORT/books" | grep -q "id=\"title-error\""
+curl -fsSL -c jar -b jar -d title=Dune "http://127.0.0.1:$PORT/books" | grep -q "The book was created."
 curl -fsS -o /dev/null -c cookies -H 'content-type: application/json' -d '{"email":"a@example.com","password":"a long password"}' "http://127.0.0.1:$PORT/account"
 curl -fsS -b cookies "http://127.0.0.1:$PORT/account"; echo
 sleep 3

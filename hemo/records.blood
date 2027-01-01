@@ -74,6 +74,11 @@ pub fn find<T: sql.Table + sql.Row, K: sql.Param>(id: K) -> T needs { sql.Db } f
     sql"SELECT ${sql.Table.cols<T>()} FROM ${sql.Table.table<T>()} WHERE ${key<T>()} = $id".query_one<T>() catch { e => fail Error.from_sql(e) }
 }
 
+/// Whether there is a row with this primary key.
+pub fn exists<T: sql.Table + sql.Row, K: sql.Param>(id: K) -> bool needs { sql.Db } fails { Error } {
+    all<T>().filter(sql"${key<T>()} = $id").count()? > 0
+}
+
 priv fn key<T: sql.Table>() -> sql.Query { sql.ident(sql.Table.pk_column<T>()) }
 
 priv struct Assigned { priv names: Vec<sql.Query>, priv values: Vec<sql.Query> }

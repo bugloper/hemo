@@ -28,7 +28,7 @@ pub layer Boot.Test: Boot {
 }
 
 priv fn context_of(boot_id: u64, env: Env, url: str, meta: http.RequestMeta) -> Context {
-    Context { boot_id, number: meta.request_id, env, url: url.clone() }
+    Context { boot_id, number: meta.request_id, env, url: url.clone(), notice: .None }
 }
 
 /// Whether a browser sent this request from another site's page. Such a request carries the user's
@@ -64,6 +64,7 @@ priv fn answer(boot_id: u64, env: Env, url: str, meta: http.RequestMeta, mut req
     let started = std.sys.Clock.now()
     let route: str = if req.pattern.is_empty() { "(no route)" } else { req.pattern.clone() }
     let context = context_of(boot_id, env, url, meta)
+    context.notice = notice_in(env, req)
     Recorder.begin(digest_of(credentials(context, req)))
     let response = if req.match_status == 405 {
         http.Response.status_problem(405).with_header("Allow", req.allow)
@@ -99,13 +100,14 @@ priv fn default_header(mut head: http.ResponseHead, name: str, value: str) {
 }
 
 /// The reactor side. It answers health checks itself, so they work while every worker is busy.
-pub layer Edge: http.Exchange needs { App, Boot, Readiness, Console, Recorder, std.Log, std.sys.Clock } {
+pub layer Edge: http.Exchange needs { App, Boot, Readiness, StaticFiles, Console, Recorder, std.Log, std.sys.Clock } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         App.routes(mut b)?
         b.add_with_plan(.Get, "/up", UP_ID, .Discard)?
         b.add_with_plan(.Get, "/ready", READY_ID, .Discard)?
         b.add_with_plan(.Get, "/metrics", METRICS_ID, .Discard)?
         console_routes(mut b)?
+        static_routes(mut b)?
     }
 
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
@@ -113,6 +115,7 @@ pub layer Edge: http.Exchange needs { App, Boot, Readiness, Console, Recorder, s
             UP_ID => http.Response.text(200, "ok"),
             READY_ID => if Readiness.ready() { http.Response.text(200, "ready") } else { http.Response.text(503, "not ready") },
             METRICS_ID => Console.admit(req) ?? metrics_response(),
+            id if is_static(id) => static_file(context_of(Boot.id(), Boot.env(), Boot.url(), meta), req),
             BROWSER_JS_ID | REPORT_ID => browser(context_of(Boot.id(), Boot.env(), Boot.url(), meta), meta.route_id, req),
             _ => answer(Boot.id(), Boot.env(), Boot.url(), meta, mut req),
         })

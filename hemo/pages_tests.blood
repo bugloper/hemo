@@ -1,0 +1,139 @@
+namespace hemo
+
+struct Signup { priv name: str, priv age: i64 }
+
+impl Validate for Signup {
+    fn validate(input: Self, mut errors: Errors) {
+        errors.present("name", input.name)
+        errors.check("age", input.age >= 18, "must be at least 18")
+    }
+}
+
+fn signup_page(f: Form) -> html.Html needs { Current } {
+    html"<p>${Current.notice()}</p>${f.text_field("name", "Name", true)}${f.number_field("age", "Age")}"
+}
+
+@derive(http.Api)
+service Signups {
+    @http.get(path: "/signup", body_plan: .Worker)
+    fn blank() -> http.Response fails { Error }
+    @http.post(path: "/signup", body_plan: .Worker)
+    @http.request(req)
+    fn create(req: http.Request) -> http.Response fails { Error }
+    @http.get(path: "/go", body_plan: .Worker)
+    fn go(to: str) -> http.Response fails { Error }
+    @http.post(path: "/enter", body_plan: .Worker)
+    fn enter() -> http.Response fails { Error }
+}
+
+layer Signups.Live: Signups needs { Current } {
+    fn blank() -> http.Response fails { Error } { page(200, signup_page(Form.new()))? }
+    fn create(req: http.Request) -> http.Response fails { Error } {
+        let f = read_form(req)?
+        let input = Signup { name: f.text("name"), age: f.int("age") }
+        if !f.valid(input) { return page(422, signup_page(f))? }
+        redirect("/signup", "Welcome, ${input.name}; 100% done")?
+    }
+    fn go(to: str) -> http.Response fails { Error } { redirect(to)? }
+    fn enter() -> http.Response fails { Error } { with_cookie(redirect("/signup", "Hello")?, "token", 60)? }
+}
+
+layer SignupApp: App {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { let _ = http.ApiTable.register<Signups.Http.Routes>(mut b, 0)? }
+    fn handle(context: Context, mut req: http.Request) -> http.Response {
+        provide { Current.Of(context), Signups.Live, Signups.Http.App } { http.App.handle(mut req) }
+    }
+}
+
+test "a refused form comes back with what was typed, and each error beside its field" {
+    provide { SignupApp, Testing } {
+        let r = hemo.testing.submit("/signup", [("name", "  "), ("age", "\"><script>")])
+        assert r.status == 422 && r.header("Content-Type") is .Some(t) && t.starts_with("text/html")
+        let shown = r.body_text()?
+        assert shown.contains("<p class=\"error\" id=\"name-error\">Name can't be blank</p>") || shown.contains("id=\"name-error\">Name can&#39;t be blank</p>")
+        assert shown.contains("id=\"age-error\">Age must be a whole number</p>")
+        assert shown.contains("aria-describedby=\"age-error\"") && shown.contains("&quot;&gt;&lt;script&gt;") && !shown.contains("<script>")
+        assert !(shown.contains("must be at least 18"))
+        assert hemo.testing.post("/signup", "not a form").status == 400
+    }
+}
+
+test "a message is shown once, on the page after a redirect" {
+    provide { SignupApp, Testing } {
+        let sent = hemo.testing.submit("/signup", [("name", "Zoë & co"), ("age", " 18 ")])
+        assert sent.status == 303 && sent.header("Location") is .Some(to) && to == "/signup"
+        let .Some(cookie) = sent.header("Set-Cookie") else { assert false; return }
+        assert cookie.starts_with("notice=") && cookie.contains("HttpOnly")
+        let pair = cookie[0..cookie.find(";")?].clone()
+        let next = hemo.testing.call(http.TestReq.get("/signup").header("Cookie", pair))
+        assert next.body_text()?.contains("<p>Welcome, Zoë &amp; co; 100% done</p>")
+        assert next.header("Set-Cookie") is .Some(gone) && gone.starts_with("notice=;") && gone.contains("Max-Age=0")
+        assert !(hemo.testing.get("/signup").has_header("Set-Cookie"))
+        assert hemo.testing.call(http.TestReq.get("/signup").header("Cookie", "notice=%zz")).body_text()?.contains("<p></p>")
+    }
+}
+
+test "signing in keeps the message of a redirect" {
+    provide { SignupApp, Testing } {
+        let cookies = hemo.testing.submit("/enter", []).headers_all("Set-Cookie")
+        assert cookies.len() == 2 && cookies[0].starts_with("notice=Hello;") && cookies[1].starts_with("session=token;")
+    }
+}
+
+test "a redirect stays on this site" {
+    provide { SignupApp, Testing } {
+        assert hemo.testing.get("/go?to=/signup").status == 303
+        for to in ["//evil.example", "https://evil.example", "/%5Cevil.example", "signup", "/a%0d%0ab"] { assert hemo.testing.get("/go?to=$to").status == 400 }
+    }
+}
+
+test "form values are read by type" {
+    let f = Form.new().with("n", " -4 ").with("x", "1.5").with("big", "99999999999999999999").with("nan", "nan").with("on", "true").with("text", "a\r\nb")
+    assert f.int("n") == -4 && f.float("x") == 1.5 && f.ticked("on") && !(f.ticked("off"))
+    assert f.text("text") == "a\nb" && f.optional_text("missing") is .None
+    assert f.optional_int("missing") is .None && f.optional_bool("on") is .Some(true) && f.optional_bool("missing") is .None
+    assert f.error("n") is .None && f.error("missing") is .None
+    assert f.int("big") == 0 && f.optional_float("nan") is .None && f.int("missing") == 0
+    assert f.error("big") is .Some(a) && a == "must be a whole number"
+    assert f.error("nan") is .Some(b) && b == "must be a number"
+    assert f.error("missing") is .Some(c) && c == "can't be blank"
+}
+
+test "form controls keep their values" {
+    let f = Form.new().with("body", "\nfirst </textarea>").with("done", "true").with("kind", "b").with("secret", "hunter2")
+    assert f.text_area("body", "Body").as_str().contains(">\n\nfirst &lt;/textarea&gt;</textarea>")
+    assert f.checkbox("done", "Done").as_str().contains("checked") && !(f.checkbox("other", "Other").as_str().contains("checked"))
+    assert f.select("kind", "Kind", [("a", "A"), ("b", "B")]).as_str().contains("<option value=\"b\" selected>B</option>")
+    assert !(f.password_field("secret", "Secret").as_str().contains("hunter2"))
+}
+
+test "files in public/ are served, and nothing beside them" {
+    provide { std.sys.Host } {
+        let dir = "${std.sys.Env.var("TMPDIR") ?? "/tmp"}/hemo-static-${std.sys.Clock.now()}"
+        std.sys.Fs.make_dir_all("$dir/public/img")?
+        defer std.sys.Fs.remove_tree(dir) ?? ()
+        std.sys.write_text("$dir/secret.txt", "secret")?
+        std.sys.write_text("$dir/public/app.css", "body{}")?
+        std.sys.write_text("$dir/public/.env", "secret")?
+        std.sys.write_text("$dir/public/img/a b.svg", "<svg/>")?
+        provide { DemoApp, Recorder.None, Console.Closed, std.Log.Null, Readiness.Always, Boot.Test, StaticFiles.In("$dir/public"), Edge } {
+            let css = hemo.testing.get("/app.css")
+            assert css.status == 200 && css.body_text()? == "body{}"
+            assert css.header("Content-Type") is .Some(t) && t.starts_with("text/css")
+            assert css.header("Cache-Control") is .Some(c) && c == "no-cache"
+            let tag: str = (css.header("ETag") ?? "").to_owned()
+            assert !tag.is_empty()
+            assert hemo.testing.call(http.TestReq.get("/app.css").header("If-None-Match", tag)).status == 304
+            assert hemo.testing.get("/img/a%20b.svg").status == 200
+            for path in ["/.env", "/img/../../secret.txt", "/img/%2e%2e/%2e%2e/secret.txt", "/img/..%2f..%2fsecret.txt", "/secret.txt", "/img/", "/img/none", "/public/app.css"] {
+                let r = hemo.testing.get(path)
+                assert r.status >= 400 && !((r.body_text() ?? "").contains("secret"))
+            }
+            assert hemo.testing.get("/hello/ada").status == 200
+        }
+    }
+}
+
+test "an app without public/ serves no files" {
+    provide { std.sys.Host } { assert (try paths_in("/nowhere/public")) is .Err(_) }
+}

@@ -6,6 +6,7 @@ hemo is experimental and needs Blood v0.0.28. What has and hasn't been tried is 
 
 - **Apps:** `hemo new`, and generators for controllers, models, scaffolds, migrations and accounts. `hemo update` gives an app a newer hemo.
 - **Requests:** a worker pool that refuses work when full and finishes open requests before stopping, security headers, request IDs, and refusal of changes sent from other sites.
+- **Pages:** `hemo generate scaffold --html`, with a layout, forms that show their errors, messages after a redirect, and files served from `public/`.
 - **Data:** typed queries, pages, preloads, validation, optimistic locking, transactions and reversible migrations, on Postgres.
 - **Accounts:** sign up, login, password reset, email verification, API tokens, roles and a limit on password attempts.
 - **Background work:** jobs and schedules in Postgres, and email over SMTP.
@@ -25,4 +26,4 @@ hemo is experimental and needs Blood v0.0.28. What has and hasn't been tried is 
    - `hemo.Identity.Session(hemo.session_token(...))` is now `hemo.Identity.Of(hemo.credentials(...))`.
    - An app that already ran the migration with `hemo.SESSION_TABLES` must add the tables `hemo_tokens` and `hemo_links` in a new one.
 3. In `.env`, `OTEL_SERVICE_NAME` may have the app's name in the variable's own name. Correct it.
-4. For each server, run `hemo setup` again **before** the next deploy. Otherwise releases have no name on issues, crashes have no details, and the app keeps more memory than it needs.
+4. For each server, run `hemo setup` again **before** the next deploy. Otherwise releases have no name on issues, crashes have no details, and the app keeps more memory than it needs. An app with files in `public/` can't be deployed at all until then.

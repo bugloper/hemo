@@ -110,11 +110,12 @@ my_app/
 ├── main.blood                    # boot
 ├── app/
 │   ├── app.blood                 # routes and request scope: middleware + controllers
-│   ├── controllers/              # later phases add models/, policies/, jobs/, mailers/
+│   ├── controllers/, models/
+│   ├── views/                    # layout and pages, with `--html` scaffolds
 ├── .env.example
 ├── vendor/hemo/                  # the framework, copied by `hemo new`
-├── db/migrations/                # Phase 2
-└── public/                       # Phase 6
+├── db/migrations/
+└── public/                       # files served as they are, sent with each release
 ```
 
 Tests sit beside the code as `*_tests.blood`, which is Blood's convention.

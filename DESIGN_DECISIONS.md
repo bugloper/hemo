@@ -115,7 +115,7 @@ Made while extending error tracking:
 71. **The user behind an error is looked up while saving, from the hash of their session.** Apps need no code for it, and no request waits for a query. Someone who signs out within those two seconds isn't counted.
 72. **Browser errors are off by default and never emailed.** The address that takes them is open to anyone, who could otherwise write the emails you receive.
 
-**Proposed on 2027-01-01 for the platform, not accepted yet.** Reasons are in the [technology evaluation](docs/TECHNOLOGY_EVALUATION.md) and the [security architecture](docs/SECURITY_ARCHITECTURE.md).
+**Accepted on 2027-01-01, for the platform.** Reasons are in the [technology evaluation](docs/TECHNOLOGY_EVALUATION.md) and the [security architecture](docs/SECURITY_ARCHITECTURE.md).
 
 73. **The platform server is optional and separate from apps.** What can change production mustn't share a machine with what the public can reach.
 74. **Running apps never depend on the platform.** They keep their releases and secrets on their own disk.
@@ -127,3 +127,12 @@ Made while extending error tracking:
 80. **Releases are signed with our own key, without the public log,** which would publish email addresses.
 81. **The pipeline is a command, `hemo ci`.** Your Git host runs it first; Woodpecker is for those who want their own.
 82. **The framework is finished before the platform grows,** starting with HTML pages.
+
+Made while adding pages, not reviewed:
+
+83. **Views are Blood functions.** Blood's `html"..."` escapes by context and is type checked, so a template language would only add a second one to learn.
+84. **The form holds what was typed and its errors together.** Rendering it again needs nothing else, and a number that isn't one is shown as it was typed.
+85. **Files in `public/` get routes at start,** one for each name at the top level. A route for everything would answer 405 instead of 404 to other requests, and search the disk for each wrong address.
+86. **Browsers ask each time whether a file changed.** It costs a request, but nobody sees an old stylesheet after a deploy. Names with a fingerprint could be kept for good; that needs a build step.
+87. **The message after a redirect is in an unsigned cookie.** It is only shown, and escaped.
+88. **A release with `public/` is an archive, made by `git archive`.** So it holds what was committed and nothing else. The server unpacks it as a user who may do nothing, and refuses links.

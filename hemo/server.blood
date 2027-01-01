@@ -51,9 +51,9 @@ fn await_database(reached: std.sync.Shared<std.sync.Atomic<bool>>) needs { Datab
 }
 
 /// The worker side.
-priv layer Worker(boot_id: u64, env: Env, url: str): http.WorkerHandler needs { App, Database, Console, Recorder, std.Log, std.sys.Clock } {
+priv layer Worker(boot_id: u64, env: Env, url: str): http.WorkerHandler needs { App, Database, StaticFiles, Console, Recorder, std.Log, std.sys.Clock } {
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
-        .Reply(if is_browser(meta.route_id) { browser(context_of(boot_id, env, url, meta), meta.route_id, req) } else if is_console(meta.route_id) { console(meta.route_id, req) } else { answer(boot_id, env, url, meta, mut req) })
+        .Reply(if is_static(meta.route_id) { static_file(context_of(boot_id, env, url, meta), req) } else if is_browser(meta.route_id) { browser(context_of(boot_id, env, url, meta), meta.route_id, req) } else if is_console(meta.route_id) { console(meta.route_id, req) } else { answer(boot_id, env, url, meta, mut req) })
     }
 }
 
@@ -63,7 +63,7 @@ priv fn random_u64() -> u64 needs { std.sys.Random } fails { std.os.Errno } {
 
 /// Serves the application until SIGINT or SIGTERM, then lets open requests finish.
 pub fn serve(settings: Settings)
-    needs { App, Database, Mail, Storage, Recorder, std.Log, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, std.sys.Dns, std.sys.TlsRoots, tls.Tls }
+    needs { App, Database, Mail, Storage, StaticFiles, Recorder, std.Log, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, std.sys.Dns, std.sys.TlsRoots, tls.Tls }
     fails { BootError, http.RouteConflict, http.WorkerLimitExceeded, std.sys.IoError, std.os.Errno }
 {
     check_routes()?
@@ -154,7 +154,7 @@ pub fn main(settings: Settings, contract: http.ApiContract, migrations: [Migrati
     if place_in(settings) is .Nowhere { return boot_failed("HEMO_STORAGE is neither a folder nor a valid s3:// URL") }
     if export_problem(settings) is .Some(why) { return boot_failed(why) }
     if alert_problem(settings) is .Some(why) { return boot_failed(why) }
-    try { provide { Mail.Of(settings), Storage.Of(settings) } { serve(settings)? }; 0 } catch {
+    try { provide { Mail.Of(settings), Storage.Of(settings), StaticFiles.In("public") } { serve(settings)? }; 0 } catch {
         BootError.NotOnWorker { pattern } => boot_failed("route `$pattern` must set `body_plan: .Worker`"),
         BootError.RouteIds => boot_failed("application route ids must be 0..n"),
         BootError.BadHost { host } => boot_failed("HOST `$host` is not an IPv4 address"),
@@ -163,7 +163,7 @@ pub fn main(settings: Settings, contract: http.ApiContract, migrations: [Migrati
         http.WorkerLimitExceeded { requested, limit } => boot_failed("HEMO_WORKERS is $requested but this machine allows $limit"),
         std.sys.IoError { kind, .. } => boot_failed("cannot serve on ${settings.host}:${settings.port}: $kind"),
         std.os.Errno { .. } => boot_failed("the system random source failed"),
-        _ => boot_failed("two routes conflict"),
+        _ => boot_failed("two routes conflict, or a file in public/ has the address of a route"),
     }
 }
 

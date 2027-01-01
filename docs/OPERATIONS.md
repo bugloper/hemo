@@ -1,12 +1,12 @@
 # Operations
 
-How to install, upgrade, watch and recover hemo and what it runs. Step-by-step instructions for today's commands are in the [README](../README.md). **Sections marked "proposed" aren't built.**
+How to install, upgrade, watch and recover hemo and what it runs. Step-by-step instructions for today's commands are in the [README](../README.md). **Sections marked "planned" aren't built.**
 
 ## Installing hemo
 
 Today: clone the repository and build the command. It needs Blood v0.0.28; the first deploy downloads Ansible and Zig, about 520 MB, with pinned versions. Nothing runs in the background, and there is no account.
 
-Proposed: signed builds to download, so that using hemo for another language doesn't need Blood.
+Planned: signed builds to download, so that using hemo for another language doesn't need Blood.
 
 ## Upgrading
 
@@ -19,11 +19,11 @@ Proposed: signed builds to download, so that using hemo for another language doe
 | Postgres on its own server | Minor versions are automatic. **A new major version is a manual job** |
 | Containers on a shared server | Only when hemo's pinned version changes |
 
-**Going back:** rebuild the older hemo and run setup again. That undoes settings, not data. Proposed: CI runs each release's setup over a server made by the previous release.
+**Going back:** rebuild the older hemo and run setup again. That undoes settings, not data. Planned: CI runs each release's setup over a server made by the previous release.
 
 ## Watching
 
-| Signal | Today | Proposed |
+| Signal | Today | Planned |
 |---|---|---|
 | Errors and crashes | `/hemo`, and an email | |
 | The app is down | **Nothing tells you** if the whole server is gone. Watch `/up` from elsewhere | The platform server checks each app |
@@ -50,13 +50,13 @@ Not backed up: secrets, `infra/.state` and its passphrase, `RESTIC_PASSWORD`. Ke
 |---|---|
 | A bad release | `hemo rollback ENV` |
 | A wrong secret | Set it again; the old value is gone |
-| Data deleted by mistake | By hand: restore last night's dump with `pg_restore`. Proposed: `hemo backup restore` |
+| Data deleted by mistake | By hand: restore last night's dump with `pg_restore`. Planned: `hemo backup restore` |
 | The server is gone | New server, `hemo setup`, set the secrets, deploy, then restore the database by hand. **Never rehearsed as a whole** |
 | Your laptop is gone | Another SSH key that is already on the server, or the provider's console |
 
 The order of work follows from this table: restoring is the first thing to build.
 
-## Running a platform server (proposed)
+## Running a platform server (planned)
 
 - Installed by `hemo platform setup`, on its own machine, with the hardened profile.
 - It backs itself up like an app server: the secrets manager's snapshots and the registry's files.

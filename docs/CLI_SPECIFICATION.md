@@ -1,6 +1,6 @@
 # Commands
 
-Status: **"now" exists; P1 to P7 are proposals waiting for review,** named after the [roadmap's](../ROADMAP.md) steps.
+Status: **"now" exists; P1 to P7 are planned, accepted on 2027-01-01 and not built,** named after the [roadmap's](../ROADMAP.md) steps.
 
 ## Conventions
 

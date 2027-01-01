@@ -68,3 +68,52 @@ pub fn Field.sample(f: Field) -> str {
     let base = match f.kind { .Text => "\"sample\"", .Int => "7", .Bool => "true", .Float => "1.5", .Reference => "1" }
     if f.optional { ".Some($base)" } else { base }
 }
+
+/// What people read: `due_on` is `Due on`, and `board_id` is `Board`.
+pub fn Field.label(f: Field) -> str {
+    let words = (if f.kind is .Reference { f.name[0..f.name.len() - 3].clone() } else { f.name.clone() }).replace("_", " ")
+    capital(words)
+}
+
+pub fn capital(words: str) -> str { "${std.text.upper(words[0..1])}${words[1..words.len()]}" }
+
+/// Code that reads the field from `form`.
+pub fn Field.from_form(f: Field) -> str {
+    let read = match (f.kind, f.optional) {
+        (.Text, false) => "text",
+        (.Text, true) => "optional_text",
+        (.Int | .Reference, false) => "int",
+        (.Int | .Reference, true) => "optional_int",
+        (.Float, false) => "float",
+        (.Float, true) => "optional_float",
+        (.Bool, false) => "ticked",
+        (.Bool, true) => "optional_bool",
+    }
+    "form.$read(\"${f.name}\")"
+}
+
+/// Code for the field of `item` as the text in a form.
+pub fn Field.to_form(f: Field) -> str {
+    if f.kind is .Text { return if f.optional { "item.${f.name} ?? \"\"" } else { "item.${f.name}" } }
+    if f.optional { "if item.${f.name} is .Some(x) { \"$$x\" } else { \"\" }" } else { "\"$${item.${f.name}}\"" }
+}
+
+/// Code for the control that edits the field.
+pub fn Field.control(f: Field) -> str {
+    let start = "\"${f.name}\", \"${f.label()}\""
+    let required = if f.optional { "" } else { ", true" }
+    match f.kind {
+        .Text => "form.text_field($start$required)",
+        .Int => "form.number_field($start$required)",
+        .Reference => "form.number_field(\"${f.name}\", \"${f.label()} ID\"$required)",
+        .Float => "form.number_field($start, ${!f.optional}, \"any\")",
+        .Bool if f.optional => "form.select($start, [(\"\", \"\"), (\"true\", \"Yes\"), (\"false\", \"No\")])",
+        .Bool => "form.checkbox($start)",
+    }
+}
+
+/// The field as a browser sends it, for the generated test.
+pub fn Field.sent(f: Field) -> str {
+    let value = match f.kind { .Text => "sample", .Int => "7", .Bool => "true", .Float => "1.5", .Reference => "1" }
+    "(\"${f.name}\", \"$value\")"
+}

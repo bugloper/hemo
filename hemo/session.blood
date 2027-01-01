@@ -68,10 +68,10 @@ priv fn token_digest(token: str) -> str { std.text.to_hex(std.crypto.sha256(std.
 
 /// Browsers accept a `__Host-` cookie only over HTTPS and only from this exact host, so another
 /// subdomain can't plant one. Development has no HTTPS.
-priv fn cookie_name(env: Env) -> str { if env is .Production { "__Host-session" } else { "session" } }
+priv fn cookie_name(env: Env, name: str) -> str { if env is .Production { "__Host-$name" } else { name.clone() } }
 
 pub fn credentials(context: Context, req: http.Request) -> Credentials {
-    let session: Option<str> = match req.header("Cookie") { .Some(c) => http.Cookie.get(c, cookie_name(context.env)), .None => .None }
+    let session: Option<str> = match req.header("Cookie") { .Some(c) => http.Cookie.get(c, cookie_name(context.env, "session")), .None => .None }
     let header: str = req.header("Authorization") ?? ""
     let bearer: Option<str> = if std.text.lower(header).starts_with("bearer ") { .Some(header[7..header.len()].trim()) } else { .None }
     Credentials { session, bearer, writes: match req.method() { .Get | .Head | .Options => false, _ => true } }
@@ -102,8 +102,8 @@ pub fn sign_out_everywhere(user_id: i64) needs { sql.Db } fails { Error } {
 priv fn with_cookie(move response: http.Response, value: str, max_age: u64) -> http.Response needs { Current } fails { Error } {
     let env = Current.env()
     let options = http.CookieOptions { secure: env is .Production, max_age: .Some(max_age) }
-    let .Some(cookie) = http.Cookie.format(cookie_name(env), value, options) else { fail .Internal }
-    response.with_header("Set-Cookie", cookie).with_header("Cache-Control", "no-store")
+    let .Some(cookie) = http.Cookie.format(cookie_name(env, "session"), value, options) else { fail .Internal }
+    response.with_added_header("Set-Cookie", cookie).with_header("Cache-Control", "no-store")
 }
 
 /// Counts an attempt at something for `account` and answers 429 after more than `most` in 15
