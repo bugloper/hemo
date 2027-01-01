@@ -5,6 +5,10 @@ namespace hemo
 pub shareable service Console {
     /// The refusal, or `.None` to let it through.
     fn admit(req: http.Request) -> Option<http.Response>
+    /// Whether pages may report errors.
+    fn takes_reports() -> bool { false }
+    /// Counts one report, and refuses it if this minute already had too many.
+    fn admit_report(_minute: u64) -> bool { false }
 }
 
 pub layer Console.Closed: Console {
@@ -15,10 +19,27 @@ priv fn observe_digest(s: Settings) -> str { token_digest(s.observe_token.expose
 priv fn has_observe_token(s: Settings) -> bool { !s.observe_token.expose().is_empty() }
 priv fn is_local(s: Settings) -> bool { !(s.env is .Production) && s.host.starts_with("127.") }
 
+priv fn wants_reports(s: Settings) -> bool { s.browser_errors }
+priv fn new_count() -> std.sync.Shared<std.sync.Mutex<(u64, u64)>> { std.sync.Shared.new_mutex<(u64, u64)>((0, 0)) }
+priv fn close_count(move held: std.sync.Shared<std.sync.Mutex<(u64, u64)>>) { std.sync.Shared.release_mutex<(u64, u64)>(move held) }
+
 pub layer Console.Of(settings: Settings): Console {
     let digest: str = observe_digest(settings)
     let has_token: bool = has_observe_token(settings)
     let open: bool = is_local(settings)
+    let reports: bool = wants_reports(settings)
+    /// The minute, and how many reports it had.
+    let counted: std.sync.Shared<std.sync.Mutex<(u64, u64)>> = new_count()
+    defer close_count(move counted)
+
+    fn takes_reports() -> bool { reports }
+    fn admit_report(minute: u64) -> bool {
+        counted.with_mutex(|mut c| -> bool {
+            if c.0 != minute { c = (minute, 0) }
+            c.1 += 1
+            c.1 <= MAX_REPORTS
+        })
+    }
 
     fn admit(req: http.Request) -> Option<http.Response> {
         if has_token {
@@ -55,7 +76,10 @@ priv const DELETE_ID: u32 = 4_000_000_017
 priv const ISSUES_ID: u32 = 4_000_000_018
 priv const IGNORE_ID: u32 = 4_000_000_019
 priv const REOPEN_ID: u32 = 4_000_000_020
+priv const BROWSER_JS_ID: u32 = 4_000_000_030
+priv const REPORT_ID: u32 = 4_000_000_031
 
+priv fn is_browser(id: u32) -> bool { id == BROWSER_JS_ID || id == REPORT_ID }
 priv fn is_console(id: u32) -> bool { id >= OVERVIEW_ID && id <= REOPEN_ID }
 
 priv fn console_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
@@ -69,6 +93,8 @@ priv fn console_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
     b.add_with_plan(.Post, "/hemo/issues/{id}/reopen", REOPEN_ID, .Worker {})?
     b.add_with_plan(.Post, "/hemo/jobs/{id}/retry", RETRY_ID, .Worker {})?
     b.add_with_plan(.Post, "/hemo/jobs/{id}/delete", DELETE_ID, .Worker {})?
+    b.add_with_plan(.Get, "/hemo/browser.js", BROWSER_JS_ID, .Worker {})?
+    b.add_with_plan(.Post, "/hemo/browser", REPORT_ID, .Worker { max_bytes: .Some(MAX_REPORT_BYTES) })?
     b.add_with_plan(.Get, "/hemo/style.css", STYLE_ID, .Worker {})?
 }
 
@@ -122,6 +148,7 @@ priv const STYLE: str = """
     th, td { text-align: left; padding: 6px 12px 6px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
     th { color: var(--quiet); font-weight: 500; } .n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
     code { font: 13px/1.5 ui-monospace, monospace; overflow-wrap: anywhere; }
+    .lines { white-space: pre-wrap; }
     .quiet { color: var(--quiet); } .bad { color: var(--bad); font-weight: 600; }
     button { font: inherit; padding: 6px 14px; } .row { display: flex; gap: 8px; } meter { width: 240px; max-width: 40vw; }
     """
@@ -270,7 +297,7 @@ priv fn request_page(id: str) -> http.Response needs { sql.Db } fails { sql.Erro
     let query_lines = [html"""
         <tr><td><code>${q.sql}</code></td><td class="${failing(if q.failed { 1 } else { 0 })}">${if q.failed { "failed" } else { "" }}</td><td class="n">${ms(q.us.to_i64())}</td></tr>
         """ for q in queries]
-    let log_lines = [html"<tr><td>${l.level}</td><td><code>${l.text}</code></td></tr>" for l in logs]
+    let log_lines = [html"<tr><td>${l.level}</td><td><code class=\"lines\">${l.text}</code></td></tr>" for l in logs]
     layout("${r.method} ${r.route}", html"""
         <p>Answered <strong>${r.status}</strong> in <strong>${ms(r.us)}</strong> at ${r.at} UTC. Queries took ${ms(r.db_us)}; everything else took ${ms(r.us - r.db_us)}.</p>
         <p class="quiet">Request <code>${r.id}</code>${user}</p>$repeated

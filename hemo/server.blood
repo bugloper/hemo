@@ -53,7 +53,7 @@ fn await_database(reached: std.sync.Shared<std.sync.Atomic<bool>>) needs { Datab
 /// The worker side.
 priv layer Worker(boot_id: u64, env: Env, url: str): http.WorkerHandler needs { App, Database, Console, Recorder, std.Log, std.sys.Clock } {
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
-        .Reply(if is_console(meta.route_id) { console(meta.route_id, req) } else { answer(boot_id, env, url, meta, mut req) })
+        .Reply(if is_browser(meta.route_id) { browser(context_of(boot_id, env, url, meta), meta.route_id, req) } else if is_console(meta.route_id) { console(meta.route_id, req) } else { answer(boot_id, env, url, meta, mut req) })
     }
 }
 

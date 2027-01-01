@@ -52,6 +52,7 @@ The order is Identity, then observability steps O1 to O3, then deployment, then 
 | Email over SMTP | Encoding and address checks tested. Checked live: Gmail's server up to the login, with an invalid login; refusal of bad certificates and of servers without encryption. **No message has been delivered through a real provider yet** |
 | TLS through AWS-LC | Checked live as a client on macOS arm64 |
 | Request recording, `/metrics`, issues, `/hemo` dashboard | Tested, checked live, dashboard and metrics in CI |
+| Errors in the browser | Tested, and checked live in Chrome. Not tried in Firefox or Safari |
 | Signed-in users reached by an issue | Tested, and checked live with two users |
 | Crashes as issues with their file and line | Tested in CI on x64, on all three kinds of server |
 | Issues from logged errors, ignoring, alert emails | Tested; checked live up to the email in the log. Not tried through a real mail provider |

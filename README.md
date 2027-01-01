@@ -229,7 +229,19 @@ std.Log.error("the receipt wasn't printed", [.Str("printer", name)])
 - **Crashes:** on a server that `hemo setup` prepared, a crash becomes an issue with its cause, function, file and line, such as `crashed: bounds_check in shop.pick at app/pick.blood:12: index 7 out of bounds for len 3`. It takes up to about a minute, and needs the app to be running again. Elsewhere, and for a process that was killed, the issue only says that one ended, and its output is in your terminal or your host's log.
 - **Email:** set `HEMO_ALERT_EMAIL` to hear about issues that are new or came back. There is at most one email every five minutes, listing all of them. It contains each issue's title, which is your log message with its values, so don't log secrets or personal data.
 
-Failed requests are kept for 7 days and issues until you delete them from `hemo_issues`. For a request with an error, hemo also keeps the number of the signed-in user, when the app uses `hemo generate auth`. It stays with the issue after the account is deleted, and is never sent to Grafana or Sentry. hemo doesn't record stack traces or errors in the browser. If the database or the mail server is down, no email arrives, so also watch `/up` from somewhere else.
+Failed requests are kept for 7 days and issues until you delete them from `hemo_issues`. For a request with an error, hemo also keeps the number of the signed-in user, when the app uses `hemo generate auth`. It stays with the issue after the account is deleted, and is never sent to Grafana or Sentry. hemo doesn't record stack traces of errors on the server. If the database or the mail server is down, no email arrives, so also watch `/up` from somewhere else.
+
+#### Errors in the browser
+
+Set `HEMO_BROWSER_ERRORS=true`, and put this first in the `<head>` of your pages:
+
+```html
+<script src="/hemo/browser.js"></script>
+```
+
+JavaScript errors and unhandled promise rejections then become issues, with their message, script, line and stack. The script sends at most five for each page view. It removes the query from addresses and leaves out the page's own address, but an error's message is sent as it is.
+
+Anyone can send made-up errors to this address, so it is off by default. hemo takes 60 a minute for each running process, keeps at most 200 different ones, and never sends an email about them.
 
 ### Grafana and Sentry
 
@@ -298,6 +310,7 @@ Read from the environment, then `.env`, then these defaults:
 | `OTEL_EXPORTER_OTLP_HEADERS` | none | `name=value,name=value`, for a service that needs a key |
 | `OTEL_SERVICE_NAME` | see `.env.example` | The app's name there. A deploy sets it |
 | `HEMO_ALERT_EMAIL` | none | Who gets an email about new and returning issues. In production it needs `SMTP_URL` and `MAIL_FROM` |
+| `HEMO_BROWSER_ERRORS` | `false` | Whether pages may report JavaScript errors |
 | `SENTRY_DSN` | none | Where to send errors as well: `https://KEY@HOST/PROJECT` |
 | `HEMO_RELEASE` | none | The running version, shown on issues. A deploy sets it |
 | `HEMO_DRAIN_MS` | `10000` | How long open requests get at shutdown |

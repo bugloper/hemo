@@ -113,6 +113,7 @@ pub layer Edge: http.Exchange needs { App, Boot, Readiness, Console, Recorder, s
             UP_ID => http.Response.text(200, "ok"),
             READY_ID => if Readiness.ready() { http.Response.text(200, "ready") } else { http.Response.text(503, "not ready") },
             METRICS_ID => Console.admit(req) ?? metrics_response(),
+            BROWSER_JS_ID | REPORT_ID => browser(context_of(Boot.id(), Boot.env(), Boot.url(), meta), meta.route_id, req),
             _ => answer(Boot.id(), Boot.env(), Boot.url(), meta, mut req),
         })
     }

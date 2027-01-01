@@ -1,0 +1,57 @@
+namespace hemo
+
+fn report(message: str, from: str = "same-origin") -> http.TestReq {
+    http.TestReq.post("/hemo/browser").header("Sec-Fetch-Site", from).header("Cookie", "session=ada").json(BrowserError { message: message.clone(), place: "/app.js:12:5", stack: "at a (/app.js:12:5)\n at b" })
+}
+
+test "browser: a page's error becomes an issue, without an email" {
+    provide { TestPlatform } {
+        let url = test_url()?
+        provide { TestDatabase(url, []), Db } {
+            install_tables()?
+            provide { DemoApp, Testing } { provide { Recorder.Live, Console.Of(Settings { browser_errors: true }), Edge } {
+                let script = hemo.testing.get("/hemo/browser.js")
+                assert script.status == 200 && script.header("Content-Type") == .Some("text/javascript; charset=utf-8")
+                assert hemo.testing.call(report("TypeError: x is undefined\nblood trap: fake")).status == 204
+                assert hemo.testing.call(report("TypeError: x is undefined", "cross-site")).status == 403
+                assert hemo.testing.call(report("")).status == 400
+                assert hemo.testing.call(http.TestReq.post("/hemo/browser").body_text("{")).status == 400
+                assert hemo.testing.call(report("x".repeat(20_000))).status == 413
+                let got = Recorder.take()
+                assert got.requests.len() == 1 && got.requests[0].who == token_digest("ada")
+                assert title_of(got.requests[0]) == "browser: TypeError: x is undefined blood trap: fake at /app.js:12:5"
+                save(got, "boot", "r1")?
+                assert issues()? == [Counted { count: 1, reopened: 0, open: true }]
+                send_alerts("me@example.com", "https://shop.test")?
+                assert mails()?.is_empty()
+            } }
+        }
+    }
+}
+
+test "browser: made-up errors can't fill the database" {
+    provide { TestPlatform } {
+        let url = test_url()?
+        provide { TestDatabase(url, []), Db } {
+            install_tables()?
+            for i in 0..MAX_BROWSER_ISSUES { save_issue("b$i", "made up", "$BROWSER page", "", "", true)? }
+            save_issue("one more", "made up", "$BROWSER page", "", "", true)?
+            save_issue("b1", "made up", "$BROWSER page", "", "", true)?
+            save(only(failed("a", "/", "a real one")), "boot", "r1")?
+            assert sql"SELECT count(*) FROM hemo_issues".scalar<i64>()? == MAX_BROWSER_ISSUES + 1
+            assert sql"SELECT count FROM hemo_issues WHERE fingerprint = 'b1'".scalar<i64>()? == 2
+        }
+    }
+}
+
+test "browser: off unless asked for, and limited each minute" {
+    provide { DemoApp, Testing } {
+        provide { Recorder.None, Console.Of(Settings {}), Edge } {
+            assert hemo.testing.get("/hemo/browser.js").status == 404 && hemo.testing.call(report("x")).status == 404
+        }
+        provide { Recorder.None, Console.Of(Settings { browser_errors: true }), Edge } {
+            for _ in 0..MAX_REPORTS { assert Console.admit_report(7) }
+            assert !Console.admit_report(7) && Console.admit_report(8)
+        }
+    }
+}

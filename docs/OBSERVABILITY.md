@@ -9,7 +9,7 @@ Status: **built** (O1 to O5, except where noted). No account or extra server is 
 | Like | In hemo | Where it runs |
 |---|---|---|
 | NestJS Observe | A dashboard at `/hemo`: routes by traffic, latency and failures, then one request with its queries and logs in order | Inside the app |
-| Sentry | Failures and logged errors grouped by cause, with count, release and latest requests; resolve, ignore, reopen; email when one is new or back. signed-in users reached. *Missing: stack traces, browser errors* | Inside the app |
+| Sentry | Failures and logged errors grouped by cause, with count, release and latest requests; resolve, ignore, reopen; email when one is new or back. signed-in users reached; errors in the browser. *Missing: stack traces on the server* | Inside the app |
 | Grafana | Prometheus metrics at `/metrics`, ready-made dashboards and alert rules, and OTLP export | Your Grafana, or one that `hemo observe` starts locally |
 | Profiling | `hemo profile` for processor time (not memory); time per request split into database, waiting and your code | Your machine; the split also in production |
 

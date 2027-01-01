@@ -113,3 +113,4 @@ Made while extending error tracking:
 69. **Alerts go through the job queue, in the transaction that marks them sent.** Several processes then send one email, and a mail server that is down only delays it.
 70. **The server reads crashes from the system log,** and the app doesn't watch itself. A second process around the app would complicate every start, stop and signal, for something that is rare.
 71. **The user behind an error is looked up while saving, from the hash of their session.** Apps need no code for it, and no request waits for a query. Someone who signs out within those two seconds isn't counted.
+72. **Browser errors are off by default and never emailed.** The address that takes them is open to anyone, who could otherwise write the emails you receive.

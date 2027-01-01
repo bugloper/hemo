@@ -1,0 +1,53 @@
+/// Errors that happen in the browser. A page reports them with `/hemo/browser.js`.
+namespace hemo
+
+/// What the script sends. Anyone can send anything here, so nothing in it is trusted.
+@derive(std.Json)
+priv struct BrowserError { priv message: str, priv place: str, priv stack: str }
+
+/// The method browser errors are recorded under. They never send an email, because their text is
+/// a stranger's to choose.
+priv const BROWSER: str = "BROWSER"
+/// Different browser issues kept, so that made-up errors can't fill the database.
+priv const MAX_BROWSER_ISSUES: i64 = 200
+/// Reports one process takes in a minute.
+priv const MAX_REPORTS: u64 = 60
+priv const MAX_REPORT_BYTES: u64 = 16_384
+
+/// Addresses lose their query, and the page's own address is left out: both can identify people.
+priv const BROWSER_JS: str = r#"(() => {
+  const page = location.origin + location.pathname;
+  const clean = (text) => String(text ?? "").replace(/https?:\/\/[^\s)]+/g, (url) => {
+    const [, base, at] = url.match(/^([^?#]*?)(?:[?#].*?)?((?::\d+){0,2})$/);
+    return (base === page ? "(page)" : base.startsWith(location.origin + "/") ? base.slice(location.origin.length) : base) + at;
+  });
+  let sent = 0;
+  const send = (message, place, stack) => {
+    if (sent++ >= 5) return;
+    fetch("/hemo/browser", {
+      method: "POST",
+      keepalive: true,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ message: clean(message).slice(0, 300), place: clean(place).slice(0, 200), stack: clean(stack).slice(0, 1500) }),
+    }).catch(() => {});
+  };
+  addEventListener("error", (e) => send(e.message, e.filename ? `${e.filename}:${e.lineno}:${e.colno}` : "", e.error?.stack));
+  addEventListener("unhandledrejection", (e) => send(e.reason?.message ?? e.reason, "", e.reason?.stack));
+})();
+"#
+
+/// Serves the script, and takes what it reports. Both are 404 unless `HEMO_BROWSER_ERRORS` is on.
+priv fn browser(context: Context, route: u32, req: http.Request) -> http.Response needs { Console, Recorder, std.sys.Clock } {
+    if !Console.takes_reports() { return http.Response.status_problem(404) }
+    if route == BROWSER_JS_ID { return http.Response.text(200, BROWSER_JS.clone()).with_content_type("text/javascript; charset=utf-8").with_header("Cache-Control", "max-age=3600") }
+    if is_cross_site(req) { return http.Response.status_problem(403) }
+    if !Console.admit_report(std.sys.Clock.now() / 60_000_000_000) { return http.Response.status_problem(429) }
+    let text = std.bytes.to_str(req.body_bytes()) catch { _ => return http.Response.status_problem(400) }
+    let r = std.json.decode<BrowserError>(text) catch { _ => return http.Response.status_problem(400) }
+    if r.message.is_empty() { return http.Response.status_problem(400) }
+    Recorder.begin(digest_of(credentials(context, req)))
+    Recorder.note("error", one_line(if r.place.is_empty() { "browser: ${r.message}" } else { "browser: ${r.message} at ${r.place}" }))
+    if !r.stack.is_empty() { Recorder.note("info", r.stack) }
+    Recorder.finish(context.request_id(), BROWSER, "page", 204, 0)
+    http.Response.status(204)
+}
