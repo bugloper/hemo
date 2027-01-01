@@ -32,6 +32,13 @@ pub struct RequestRecord {
     pub logs: Vec<LogRecord>,
 }
 
+/// Whether the request failed, or the app logged an error and carried on.
+priv fn is_problem(r: RequestRecord) -> bool {
+    if r.status >= 500 { return true }
+    for l in r.logs { if l.level == "error" { return true } }
+    false
+}
+
 /// Totals for one route.
 @derive(Eq, Show)
 pub struct RouteTotals {
@@ -132,7 +139,7 @@ priv fn Memory.finish(mut m: Memory, thread: u64, move r: RequestRecord) {
     r.logs = logs
     add_to(mut m.totals, r)
     add_to(mut m.recent, r)
-    let ordinary = r.status < 500 && r.us < SLOW_US
+    let ordinary = !is_problem(r) && r.us < SLOW_US
     if ordinary {
         if m.ordinary >= MAX_ORDINARY { return }
         m.ordinary += 1

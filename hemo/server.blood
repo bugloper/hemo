@@ -106,7 +106,7 @@ pub fn serve(settings: Settings)
             defer workers.close()
             let probe = fork { if !reached.with(|a| a.load(.Acquire)) { await_database(reached) } }
             defer std.tasks.Task.cancel(move probe)
-            let saver = fork { if has_database { keep_saving(boot, release, out, exporting) } }
+            let saver = fork { if has_database { keep_saving(boot, release, out, exporting, settings.alert_email, url) } }
             defer std.tasks.Task.cancel(move saver)
             let sender = fork { if export is .Some(e) { keep_exporting(e, out, !has_database) } }
             defer std.tasks.Task.cancel(move sender)
@@ -153,6 +153,7 @@ pub fn main(settings: Settings, contract: http.ApiContract, migrations: [Migrati
     } else if !is_database_url(url) { return boot_failed("DATABASE_URL is not a valid postgres:// URL") }
     if place_in(settings) is .Nowhere { return boot_failed("HEMO_STORAGE is neither a folder nor a valid s3:// URL") }
     if export_problem(settings) is .Some(why) { return boot_failed(why) }
+    if alert_problem(settings) is .Some(why) { return boot_failed(why) }
     try { provide { Mail.Of(settings), Storage.Of(settings) } { serve(settings)? }; 0 } catch {
         BootError.NotOnWorker { pattern } => boot_failed("route `$pattern` must set `body_plan: .Worker`"),
         BootError.RouteIds => boot_failed("application route ids must be 0..n"),

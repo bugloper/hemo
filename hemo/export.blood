@@ -213,7 +213,7 @@ priv fn send_records(e: Export, all: [RequestRecord]) -> Option<str>
         let sent: u64 = 0
         for r in all {
             // A burst of failures is one problem, so its first few events are enough.
-            if r.status < 500 || sent >= 10 { continue }
+            if !is_problem(r) || sent >= 10 { continue }
             sent += 1
             let failure = post_out(s.url, "application/x-sentry-envelope", [("X-Sentry-Auth", "Sentry sentry_version=7, sentry_client=hemo/0.1.0, sentry_key=${s.key}")], sentry_body(e, r))
             if failure is .Some(why) { problem = .Some("Sentry: $why"); break }

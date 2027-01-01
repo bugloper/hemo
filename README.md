@@ -209,15 +209,34 @@ Open `/hemo` on a running app. There is nothing to install or configure.
 
 - **Routes:** traffic, failures, average and slowest times, and how much of that is queries.
 - **Requests:** each statement with its time, and the request's log lines. A statement that runs five times or more is pointed out.
-- **Issues:** failures grouped by cause. One you resolve reopens if it happens again. A process that dies is reported about 30 seconds after another one is running.
+- **Issues:** errors grouped by cause; see below.
 
 `/metrics` has the same totals for Prometheus and Grafana.
+
+### Errors
+
+hemo has its own error tracking, kept in your database. You don't need an account anywhere.
+
+A failed request (500 or above), a failed job and a process that died each open an issue. So does an error you log, even if the request then succeeds:
+
+```blood
+std.Log.error("the receipt wasn't printed", [.Str("printer", name)])
+```
+
+- **Grouping:** numbers, long random ids and quoted text are ignored, so `order 17` and `order 18` are one issue.
+- **Each issue** shows how often it happened, in which release it began, and its latest requests with their queries and log lines.
+- **Resolve** it when it's fixed; it reopens if it happens again. **Ignore** it to keep counting without hearing about it.
+- **Email:** set `HEMO_ALERT_EMAIL` to hear about issues that are new or came back. There is at most one email every five minutes, listing all of them. It contains each issue's title, which is your log message with its values, so don't log secrets or personal data.
+
+Failed requests are kept for 7 days and issues until you delete them from `hemo_issues`. hemo doesn't record which user was affected, stack traces or errors in the browser. If the database or the mail server is down, no email arrives, so also watch `/up` from somewhere else.
 
 ### Grafana and Sentry
 
 `hemo observe` starts Grafana on your machine (it needs Docker and downloads about 900 MB), with a dashboard and alert rules for hemo. Add the line it prints to `.env` and restart the app. To find one request, paste its `X-Request-Id` into the dashboard's search box; the log line links to its trace. Under heavy traffic only a sample of ordinary requests is sent, but every failed or slow one is. The charts need two readings, about 30 seconds, and leave out a route's requests from before its first reading.
 
-For a Grafana of your own, set `OTEL_EXPORTER_OTLP_ENDPOINT` to its OTLP address, and load `deploy/grafana/dashboard.json` and `alerts.yaml`. The alert rules don't notify anyone until you add a contact point in Grafana. For Sentry, set `SENTRY_DSN`.
+For a Grafana of your own, set `OTEL_EXPORTER_OTLP_ENDPOINT` to its OTLP address, and load `deploy/grafana/dashboard.json` and `alerts.yaml`. The alert rules don't notify anyone until you add a contact point in Grafana. 
+
+If you prefer Sentry, set `SENTRY_DSN`. The same errors go there as well, grouped the same way, and `/hemo` keeps working.
 
 Data leaves every 2 seconds, metrics every 15. The address must be `https://`, or on the same machine. If the other side is slow or down, data is dropped and requests are not affected.
 
@@ -277,7 +296,8 @@ Read from the environment, then `.env`, then these defaults:
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | none | Where to send traces, logs and metrics, without `/v1/...` |
 | `OTEL_EXPORTER_OTLP_HEADERS` | none | `name=value,name=value`, for a service that needs a key |
 | `OTEL_SERVICE_NAME` | see `.env.example` | The app's name there. A deploy sets it |
-| `SENTRY_DSN` | none | Where to send failed requests: `https://KEY@HOST/PROJECT` |
+| `HEMO_ALERT_EMAIL` | none | Who gets an email about new and returning issues. In production it needs `SMTP_URL` and `MAIL_FROM` |
+| `SENTRY_DSN` | none | Where to send errors as well: `https://KEY@HOST/PROJECT` |
 | `HEMO_RELEASE` | none | The running version, shown on issues. A deploy sets it |
 | `HEMO_DRAIN_MS` | `10000` | How long open requests get at shutdown |
 

@@ -52,15 +52,21 @@ priv const RESOLVE_ID: u32 = 4_000_000_014
 priv const STYLE_ID: u32 = 4_000_000_015
 priv const RETRY_ID: u32 = 4_000_000_016
 priv const DELETE_ID: u32 = 4_000_000_017
+priv const ISSUES_ID: u32 = 4_000_000_018
+priv const IGNORE_ID: u32 = 4_000_000_019
+priv const REOPEN_ID: u32 = 4_000_000_020
 
-priv fn is_console(id: u32) -> bool { id >= OVERVIEW_ID && id <= DELETE_ID }
+priv fn is_console(id: u32) -> bool { id >= OVERVIEW_ID && id <= REOPEN_ID }
 
 priv fn console_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
     b.add_with_plan(.Get, "/hemo", OVERVIEW_ID, .Worker {})?
     b.add_with_plan(.Get, "/hemo/route", ROUTE_ID, .Worker {})?
     b.add_with_plan(.Get, "/hemo/requests/{id}", REQUEST_ID, .Worker {})?
     b.add_with_plan(.Get, "/hemo/issues/{id}", ISSUE_ID, .Worker {})?
+    b.add_with_plan(.Get, "/hemo/issues", ISSUES_ID, .Worker {})?
     b.add_with_plan(.Post, "/hemo/issues/{id}/resolve", RESOLVE_ID, .Worker {})?
+    b.add_with_plan(.Post, "/hemo/issues/{id}/ignore", IGNORE_ID, .Worker {})?
+    b.add_with_plan(.Post, "/hemo/issues/{id}/reopen", REOPEN_ID, .Worker {})?
     b.add_with_plan(.Post, "/hemo/jobs/{id}/retry", RETRY_ID, .Worker {})?
     b.add_with_plan(.Post, "/hemo/jobs/{id}/delete", DELETE_ID, .Worker {})?
     b.add_with_plan(.Get, "/hemo/style.css", STYLE_ID, .Worker {})?
@@ -68,7 +74,7 @@ priv fn console_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
 
 priv fn console(route: u32, req: http.Request) -> http.Response needs { Database, Console } {
     if Console.admit(req) is .Some(refusal) { return refusal }
-    if (route == RESOLVE_ID || route == RETRY_ID || route == DELETE_ID) && is_cross_site(req) { return http.Response.status_problem(403) }
+    if is_cross_site(req) { return http.Response.status_problem(403) }
     let id = req.param(0) ?? ""
     provide { Db } {
         let page = try {
@@ -79,7 +85,8 @@ priv fn console(route: u32, req: http.Request) -> http.Response needs { Database
                 }
                 REQUEST_ID => request_page(id)?
                 ISSUE_ID => issue_page(id)?
-                RESOLVE_ID => resolve(id)?
+                ISSUES_ID => issues_page(http.Form.get_cloned(http.Form.parse(std.bytes.to_str(req.query()) ?? ""), "show") ?? "open")?
+                RESOLVE_ID | IGNORE_ID | REOPEN_ID => mark(id, route)?
                 RETRY_ID => change_dead_job(id, true)?
                 DELETE_ID => change_dead_job(id, false)?
                 STYLE_ID => http.Response.text(200, STYLE.clone()).with_content_type("text/css; charset=utf-8")
@@ -116,7 +123,7 @@ priv const STYLE: str = """
     th { color: var(--quiet); font-weight: 500; } .n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
     code { font: 13px/1.5 ui-monospace, monospace; overflow-wrap: anywhere; }
     .quiet { color: var(--quiet); } .bad { color: var(--bad); font-weight: 600; }
-    button { font: inherit; padding: 6px 14px; }
+    button { font: inherit; padding: 6px 14px; } .row { display: flex; gap: 8px; } meter { width: 240px; max-width: 40vw; }
     """
 
 /// Microseconds as milliseconds with one decimal.
@@ -128,7 +135,7 @@ priv fn failing(n: i64) -> str { if n > 0 { "n bad" } else { "n" } }
 priv struct RouteRow { priv method: str, priv route: str, priv count: i64, priv errors: i64, priv mean_us: i64, priv max_us: i64, priv db_us: i64, priv queries: i64 }
 
 @derive(sql.Row)
-priv struct IssueRow { priv fingerprint: str, priv title: str, priv route: str, priv count: i64, priv first_seen: str, priv last_seen: str, priv last_request: str, priv resolved: bool, priv reopened: i64, priv first_release: str, priv last_release: str }
+priv struct IssueRow { priv fingerprint: str, priv title: str, priv route: str, priv count: i64, priv first_seen: str, priv last_seen: str, priv last_request: str, priv resolved: bool, priv ignored: bool, priv reopened: i64, priv first_release: str, priv last_release: str }
 
 @derive(sql.Row)
 priv struct RequestRow { priv id: str, priv at: str, priv method: str, priv route: str, priv status: i64, priv us: i64, priv db_us: i64, priv query_count: i64, priv queries: str, priv logs: str }
@@ -147,26 +154,43 @@ priv fn request_table(rows: [RequestRow]) -> html.Html {
         """
 }
 
-priv fn overview_page() -> http.Response needs { sql.Db } fails { sql.Error } {
-    let issues = sql"""
+priv fn issue_rows(filter: sql.Query, limit: i64) -> Vec<IssueRow> needs { sql.Db } fails { sql.Error } {
+    sql"""
         SELECT fingerprint, title, route, count, to_char(first_seen AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') AS first_seen, to_char(last_seen AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') AS last_seen,
-            last_request, resolved_at IS NOT NULL AS resolved, reopened, first_release, last_release
-        FROM hemo_issues WHERE resolved_at IS NULL ORDER BY hemo_issues.last_seen DESC LIMIT 20
+            last_request, resolved_at IS NOT NULL AS resolved, ignored_at IS NOT NULL AS ignored, reopened, first_release, last_release
+        FROM hemo_issues WHERE $filter ORDER BY hemo_issues.last_seen DESC LIMIT $limit
         """.query_as<IssueRow>()?
+}
+
+priv fn issue_table(rows: [IssueRow]) -> html.Html {
+    if rows.is_empty() { return html"<p class=\"quiet\">None.</p>" }
+    let lines = [html"""
+        <tr><td><a href="/hemo/issues/${i.fingerprint}">${i.title}</a><br><code class="quiet">${i.route}</code></td><td class="n">${i.count}</td><td class="n">${i.last_seen}</td></tr>
+        """ for i in rows]
+    html"""
+        <div class="scroll"><table><tr><th>What happened</th><th class="n">Times</th><th class="n">Last seen (UTC)</th></tr>$lines</table></div>
+        """
+}
+
+priv fn issues_page(show: str) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let (title, rows) = match show {
+        "resolved" => ("Resolved issues", issue_rows(sql"resolved_at IS NOT NULL", 200)?),
+        "ignored" => ("Ignored issues", issue_rows(sql"ignored_at IS NOT NULL", 200)?),
+        _ => ("Open issues", issue_rows(sql"resolved_at IS NULL AND ignored_at IS NULL", 200)?),
+    }
+    layout(title, html"""
+        <p><a href="/hemo/issues">Open</a> &middot; <a href="/hemo/issues?show=resolved">Resolved</a> &middot; <a href="/hemo/issues?show=ignored">Ignored</a></p>${issue_table(rows)}
+        """)
+}
+
+priv fn overview_page() -> http.Response needs { sql.Db } fails { sql.Error } {
+    let issues = issue_rows(sql"resolved_at IS NULL AND ignored_at IS NULL", 20)?
     let routes = sql"""
         SELECT method, route, sum(count)::bigint AS count, sum(errors)::bigint AS errors, (sum(us) / sum(count))::bigint AS mean_us, max(max_us)::bigint AS max_us,
             (sum(db_us) / sum(count))::bigint AS db_us, (sum(queries) / sum(count))::bigint AS queries
         FROM hemo_route_minutes WHERE minute > now() - interval '1 hour' GROUP BY method, route ORDER BY sum(us) DESC LIMIT 50
         """.query_as<RouteRow>()?
     let slow = requests(sql"at > now() - interval '1 hour'", sql"us DESC")?
-    let issue_part = if issues.is_empty() { html"<p class=\"quiet\">None open.</p>" } else {
-        let lines = [html"""
-            <tr><td><a href="/hemo/issues/${i.fingerprint}">${i.title}</a><br><code class="quiet">${i.route}</code></td><td class="n">${i.count}</td><td class="n">${i.last_seen}</td></tr>
-            """ for i in issues]
-        html"""
-            <div class="scroll"><table><tr><th>What happened</th><th class="n">Times</th><th class="n">Last seen (UTC)</th></tr>$lines</table></div>
-            """
-    }
     let route_part = if routes.is_empty() { html"<p class=\"quiet\">No requests yet.</p>" } else {
         let lines = [html"""
             <tr><td><a href="${route_link(r.method, r.route)}"><code>${r.method} ${r.route}</code></a></td><td class="n">${r.count}</td><td class="${failing(r.errors)}">${r.errors}</td><td class="n">${ms(r.mean_us)}</td><td class="n">${ms(r.max_us)}</td><td class="n">${ms(r.db_us)}</td><td class="n">${r.queries}</td></tr>
@@ -175,7 +199,7 @@ priv fn overview_page() -> http.Response needs { sql.Db } fails { sql.Error } {
             <div class="scroll"><table><tr><th>Route</th><th class="n">Requests</th><th class="n">Failed</th><th class="n">Average</th><th class="n">Slowest</th><th class="n">In queries</th><th class="n">Queries each</th></tr>$lines</table></div>
             """
     }
-    layout("Overview", html"<h2>Open issues</h2>$issue_part${job_part()?}<h2>Routes in the last hour, by total time</h2>$route_part<h2>Slowest requests in the last hour</h2>${request_table(slow)}")
+    layout("Overview", html"<h2>Open issues</h2>${issue_table(issues)}<p><a href=\"/hemo/issues\">All issues</a></p>${job_part()?}<h2>Routes in the last hour, by total time</h2>$route_part<h2>Slowest requests in the last hour</h2>${request_table(slow)}")
 }
 
 @derive(sql.Row)
@@ -253,28 +277,48 @@ priv fn request_page(id: str) -> http.Response needs { sql.Db } fails { sql.Erro
         """)
 }
 
+priv fn issue_button(id: str, action: str, text: str) -> html.Html {
+    html"""
+        <form method="post" action="/hemo/issues/$id/$action"><button>$text</button></form>
+        """
+}
+
+@derive(sql.Row)
+priv struct DayRow { priv day: str, priv count: i64 }
+
 priv fn issue_page(id: str) -> http.Response needs { sql.Db } fails { sql.Error } {
-    let i = sql"""
-        SELECT fingerprint, title, route, count, to_char(first_seen AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') AS first_seen, to_char(last_seen AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') AS last_seen,
-            last_request, resolved_at IS NOT NULL AS resolved, reopened, first_release, last_release
-        FROM hemo_issues WHERE fingerprint = $id
-        """.query_one<IssueRow>()?
-    let action = if i.resolved { html"<p>Resolved. It reopens if it happens again.</p>" } else {
-        html"""
-            <form method="post" action="/hemo/issues/${i.fingerprint}/resolve"><button>Mark as resolved</button></form>
-            """
-    }
-    let request = if i.last_request.is_empty() { html"" } else { html"""
-        <p><a href="/hemo/requests/${i.last_request}">Latest request</a></p>
-        """ }
+    let rows = issue_rows(sql"fingerprint = $id", 1)?
+    if rows.is_empty() { fail .NotFound }
+    let i = rows[0].clone()
+    let happened = requests(sql"issue = $id", sql"hemo_requests.at DESC")?
+    let days = sql"""
+        SELECT to_char(d, 'YYYY-MM-DD') AS day, (SELECT count(*) FROM hemo_requests WHERE issue = $id AND (at AT TIME ZONE 'UTC')::date = d::date) AS count
+        FROM generate_series((now() AT TIME ZONE 'UTC')::date - 6, (now() AT TIME ZONE 'UTC')::date, interval '1 day') AS d ORDER BY d
+        """.query_as<DayRow>()?
+    let most: i64 = 1
+    for d in days { most = std.num.max(most, d.count) }
+    let day_lines = [html"""
+        <tr><td>${d.day}</td><td><meter min="0" max="$most" value="${d.count}"></meter></td><td class="n">${d.count}</td></tr>
+        """ for d in days]
+    let action = if i.resolved { html"<p>Resolved. It reopens if it happens again.</p>${issue_button(i.fingerprint, "reopen", "Reopen")}" } else if i.ignored {
+        html"<p>Ignored. It is still counted, but sends no email.</p>${issue_button(i.fingerprint, "reopen", "Stop ignoring")}"
+    } else { html"<div class=\"row\">${issue_button(i.fingerprint, "resolve", "Mark as resolved")}${issue_button(i.fingerprint, "ignore", "Ignore")}</div>" }
     let releases = if i.first_release.is_empty() { html"" } else { html"<p>It began in release <code>${i.first_release}</code> and was last seen in <code>${i.last_release}</code>.</p>" }
     layout(i.title, html"""
         <p>Happened <strong>${i.count}</strong> times, first at ${i.first_seen} and last at ${i.last_seen} UTC. Reopened ${i.reopened} times.</p>
-        <p>Last seen in <code>${i.route}</code></p>$releases$request$action
+        <p>Last seen in <code>${i.route}</code></p>$releases$action
+        <h2>Latest requests</h2>${request_table(happened)}
+        <h2>Requests kept, by day</h2><div class="scroll"><table>$day_lines</table></div>
         """)
 }
 
-priv fn resolve(id: str) -> http.Response needs { sql.Db } fails { sql.Error } {
-    let _ = sql"UPDATE hemo_issues SET resolved_at = now() WHERE fingerprint = $id AND resolved_at IS NULL".exec()?
-    http.Response.status(303).with_header("Location", "/hemo")
+/// Resolves, ignores or reopens an issue.
+priv fn mark(id: str, how: u32) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let changed = match how {
+        RESOLVE_ID => sql"UPDATE hemo_issues SET resolved_at = now(), ignored_at = NULL WHERE fingerprint = $id".exec()?
+        IGNORE_ID => sql"UPDATE hemo_issues SET ignored_at = now(), resolved_at = NULL WHERE fingerprint = $id".exec()?
+        _ => sql"UPDATE hemo_issues SET resolved_at = NULL, ignored_at = NULL WHERE fingerprint = $id".exec()?
+    }
+    if changed == 0 { fail .NotFound }
+    http.Response.status(303).with_header("Location", "/hemo/issues/$id")
 }

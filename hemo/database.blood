@@ -39,6 +39,8 @@ priv fn noted(pool: sql.pg.Pool, e: sql.Error) -> sql.Error needs { std.Log } {
     let error = "$e"
     match e {
         .NotFound | .UniqueViolation | .ForeignKeyViolation => (),
+        // Usually a value someone entered, which the app answers with 422.
+        .Constraint => std.Log.log(.Warn, "hemo.db", "a constraint refused the row", [.Str("last_postgres_error", (pool.last_server_error() ?? pg.ServerError {}).message)]),
         // Postgres said nothing: it couldn't be reached.
         .Connection => std.Log.log(.Error, "hemo.db", "can't reach the database", [.Str("error", error)]),
         _ => {

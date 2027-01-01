@@ -106,3 +106,8 @@ Made while adding the hardened profile:
 
 66. **The app's outgoing connections are limited by address, in systemd.** A list of names would need a proxy that every library has to use.
 67. **No AppArmor profile.** systemd's sandbox already covers files, programs, system calls and the network, and a second list of the same rules would drift from it.
+
+Made while extending error tracking:
+
+68. **Logging an error is how an app reports one.** A separate `report` function would be a second way to say the same thing, and existing log lines would stay invisible.
+69. **Alerts go through the job queue, in the transaction that marks them sent.** Several processes then send one email, and a mail server that is down only delays it.

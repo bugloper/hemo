@@ -32,12 +32,116 @@ test "issues: one bug is one issue, whichever route or row it came from, and it 
             assert issues()?.len() == 2
 
             let id = fingerprint(failed("a", "/posts/{id}", "bad value \"17\" at 5"))
-            assert resolve(id)?.status == 303
+            assert mark(id, RESOLVE_ID)?.status == 303
             assert issues()?[0] == Counted { count: 2, reopened: 0, open: false }
             save(only(failed("d", "/posts/{id}", "bad value \"9\" at 1")), "boot", "r1")?
             assert issues()?[0] == Counted { count: 3, reopened: 1, open: true }
         }
     }
+}
+
+/// A request that succeeded although something in it went wrong.
+fn handled(id: str) -> RequestRecord {
+    let r = failed(id, "/orders", "the receipt wasn't printed")
+    r.status = 201
+    r.queries = []
+    r
+}
+
+test "issues: numbers, ids and quoted text don't split an issue, and words do" {
+    assert general("row 17 of \"x y\" in 3ms") == "row # of \"\" in #ms"
+    assert general("PUT /b/b121f125c449e9f1e42770a622e7671870392a96: refused") == general("PUT /b/f2e349eeb92c1144ba1d7b33a351113d57f65859: refused")
+    assert general("user 3f2b8c1e-09ab-4cde-8f00-abcdefabcdef gone") == "user # gone"
+    assert general("job s3-upload-to-the-archive failed") == "job s#-upload-to-the-archive failed"
+    assert general("connection to printer refused") != general("connection to scanner refused")
+}
+
+test "issues: an error the app logged counts even when the request succeeded, and a warning doesn't" {
+    let fine = handled("b")
+    fine.logs = [LogRecord { level: "warn", text: "slow printer" }]
+    assert is_problem(handled("a")) && !is_problem(fine)
+    provide { TestPlatform } {
+        let url = test_url()?
+        provide { TestDatabase(url, []), Db } {
+            install_tables()?
+            save(Recorded { requests: [handled("a"), fine], routes: [] }, "boot", "r1")?
+            assert issues()? == [Counted { count: 1, reopened: 0, open: true }]
+            let page = text_of(issue_page(fingerprint(handled("a")))?)
+            assert page.contains("/hemo/requests/a") && !page.contains("/hemo/requests/b")
+        }
+    }
+}
+
+test "issues: an ignored issue only counts, and each list shows its own" {
+    provide { TestPlatform } {
+        let url = test_url()?
+        provide { TestDatabase(url, []), Db } {
+            install_tables()?
+            save(only(failed("a", "/", "noise")), "boot", "r1")?
+            let id = fingerprint(failed("a", "/", "noise"))
+            let _ = mark(id, IGNORE_ID)?
+            save(only(failed("b", "/", "noise")), "boot", "r1")?
+            assert issues()? == [Counted { count: 2, reopened: 0, open: true }]
+            assert text_of(issues_page("ignored")?).contains(id) && !text_of(issues_page("open")?).contains(id) && !text_of(overview_page()?).contains(id)
+            send_alerts("me@example.com", "https://shop.test")?
+            assert mails()?.is_empty()
+            let _ = mark(id, RESOLVE_ID)?
+            assert text_of(issues_page("resolved")?).contains(id) && !text_of(issues_page("ignored")?).contains(id)
+            let _ = mark(id, REOPEN_ID)?
+            assert text_of(issues_page("open")?).contains(id)
+            assert (try mark("nope", RESOLVE_ID)) is .Err(.NotFound)
+        }
+    }
+}
+
+fn mails() -> Vec<Message> needs { sql.Db } fails { sql.Error } {
+    let all = sql"SELECT input FROM hemo_jobs ORDER BY id".query_as<Saved>()?
+    [std.json.decode<Message>(m.input) ?? Message { to: "", subject: "", text: "" } for m in all]
+}
+
+@derive(sql.Row)
+struct Saved { input: str }
+
+test "alerts: one email for what is new or back, then none for five minutes" {
+    provide { TestPlatform } {
+        let url = test_url()?
+        provide { TestDatabase(url, []), Db } {
+            install_tables()?
+            send_alerts("me@example.com", "https://shop.test")?
+            assert mails()?.is_empty()
+            save(only(failed("a", "/posts", "first\r\nBcc: x")), "boot", "r1")?
+            send_alerts("me@example.com", "https://shop.test")?
+            let id = fingerprint(failed("a", "/posts", "first\r\nBcc: x"))
+            let sent = mails()?
+            assert sent.len() == 1 && sent[0].to == "me@example.com" && sent[0].subject == "[shop.test] New: first  Bcc: x"
+            assert sent[0].text.contains("https://shop.test/hemo/issues/$id")
+
+            // The same again is not news, and other news waits.
+            save(only(failed("b", "/posts", "first\r\nBcc: x")), "boot", "r1")?
+            save(only(failed("c", "/posts", "second")), "boot", "r1")?
+            let _ = mark(id, RESOLVE_ID)?
+            save(only(failed("d", "/posts", "first\r\nBcc: x")), "boot", "r1")?
+            send_alerts("me@example.com", "https://shop.test")?
+            assert mails()?.len() == 1
+            let _ = sql"UPDATE hemo_issues SET alerted_at = now() - interval '6 minutes' WHERE alerted_at IS NOT NULL".exec()?
+            send_alerts("me@example.com", "https://shop.test")?
+            send_alerts("me@example.com", "https://shop.test")?
+            assert mails()?.len() == 2 && mails()?[1].subject == "[shop.test] 2 issues are new or back"
+            assert mails()?[1].text.contains("It's back: first") && mails()?[1].text.contains("New: second")
+        }
+    }
+}
+
+test "alerts: settings that could never send one stop the boot" {
+    let good = Settings { env: .Production, alert_email: "me@example.com", database_url: std.Redacted.new("postgres://x"), smtp_url: std.Redacted.new("smtps://a:b@mail.example.com"), mail_from: "app@example.com" }
+    assert alert_problem(good) is .None && alert_problem(Settings {}) is .None
+    let bad: Vec<Settings> = [good.clone(), good.clone(), good.clone(), good.clone()]
+    bad[0].alert_email = "me"
+    bad[1].database_url = std.Redacted.new("")
+    bad[2].smtp_url = std.Redacted.new("")
+    bad[3].mail_from = ""
+    for b in bad { assert alert_problem(b) is .Some(_) }
+    assert one_line("é".repeat(200)).len() == 243
 }
 
 test "observe: saving twice adds up, and a process that vanished becomes an issue" {

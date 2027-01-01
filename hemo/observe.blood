@@ -45,7 +45,10 @@ pub fn install_tables() needs { sql.Db } fails { sql.Error } {
             resolved_at TIMESTAMPTZ,
             reopened BIGINT NOT NULL DEFAULT 0
         );
-        ALTER TABLE hemo_issues ADD COLUMN IF NOT EXISTS first_release TEXT NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS last_release TEXT NOT NULL DEFAULT '';
+        ALTER TABLE hemo_issues ADD COLUMN IF NOT EXISTS first_release TEXT NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS last_release TEXT NOT NULL DEFAULT '',
+            ADD COLUMN IF NOT EXISTS ignored_at TIMESTAMPTZ, ADD COLUMN IF NOT EXISTS alert_due BOOLEAN NOT NULL DEFAULT false, ADD COLUMN IF NOT EXISTS alerted_at TIMESTAMPTZ;
+        ALTER TABLE hemo_requests ADD COLUMN IF NOT EXISTS issue TEXT;
+        CREATE INDEX IF NOT EXISTS hemo_requests_issue ON hemo_requests (issue, at) WHERE issue IS NOT NULL;
         CREATE TABLE IF NOT EXISTS hemo_processes (
             boot TEXT PRIMARY KEY,
             started_at TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -56,14 +59,23 @@ pub fn install_tables() needs { sql.Db } fails { sql.Error } {
         """)?
 }
 
-/// `text` without the parts that differ each time: digits and anything in double quotes.
-priv fn general(text: str) -> str {
+/// Whether `word` is an id that differs each time, such as a UUID, a digest or a token.
+priv fn is_id(word: str) -> bool {
+    let digits = false
+    let hyphens = false
+    let hex = true
+    for c in word.chars() {
+        if c >= '0' && c <= '9' { digits = true } else if c == '-' { hyphens = true } else if !((c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) { hex = false }
+    }
+    word.len() >= 16 && digits && (hex || !hyphens)
+}
+
+/// `word` with each number as `#`, or just `#` if it is an id.
+priv fn general_word(word: str) -> str {
+    if is_id(word) { return "#" }
     let out: str = ""
-    let quoted = false
     let digit = false
-    for c in text.chars() {
-        if c == '"' { quoted = !quoted }
-        if quoted && c != '"' { continue }
+    for c in word.chars() {
         let is_digit = c >= '0' && c <= '9'
         if is_digit && digit { continue }
         digit = is_digit
@@ -72,7 +84,24 @@ priv fn general(text: str) -> str {
     out
 }
 
-/// What went wrong in a failed request: the first error it logged, or just its status.
+/// `text` without the parts that differ each time: numbers, ids and anything in double quotes.
+priv fn general(text: str) -> str {
+    let out: str = ""
+    let word: str = ""
+    let quoted = false
+    for c in text.chars() {
+        if c == '"' { quoted = !quoted }
+        if quoted && c != '"' { continue }
+        if (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '-' { word.push_char(c); continue }
+        out.push(general_word(word))
+        word = ""
+        out.push_char(c)
+    }
+    out.push(general_word(word))
+    out
+}
+
+/// What went wrong: the first error the request logged, or just its status.
 priv fn title_of(r: RequestRecord) -> str {
     for l in r.logs { if l.level == "error" { return l.text.clone() } }
     "${r.method} ${r.route} answered ${r.status}"
@@ -85,12 +114,14 @@ priv fn fingerprint(r: RequestRecord) -> str {
     token_digest("${general(title_of(r))}\n$failing")
 }
 
-/// Adds one failure to its issue. A resolved issue that fails again is reopened.
+/// Adds one problem to its issue. A resolved issue that happens again is reopened; an ignored one
+/// only counts.
 priv fn save_issue(print: str, title: str, route: str, request: str, release: str) needs { sql.Db } fails { sql.Error } {
     let _ = sql"""
-        INSERT INTO hemo_issues AS i (fingerprint, title, route, last_request, first_release, last_release) VALUES ($print, $title, $route, $request, $release, $release)
+        INSERT INTO hemo_issues AS i (fingerprint, title, route, last_request, first_release, last_release, alert_due) VALUES ($print, $title, $route, $request, $release, $release, true)
         ON CONFLICT (fingerprint) DO UPDATE SET count = i.count + 1, last_seen = now(), title = EXCLUDED.title, route = EXCLUDED.route,
-            last_request = EXCLUDED.last_request, last_release = EXCLUDED.last_release, reopened = i.reopened + (i.resolved_at IS NOT NULL)::int, resolved_at = NULL
+            last_request = EXCLUDED.last_request, last_release = EXCLUDED.last_release, reopened = i.reopened + (i.resolved_at IS NOT NULL)::int,
+            alert_due = i.alert_due OR i.resolved_at IS NOT NULL, resolved_at = NULL
         """.exec()?
 }
 
@@ -107,13 +138,67 @@ priv fn save_all(got: Recorded, boot: str, release: str) needs { sql.Db } fails 
     for r in got.requests {
         let queries = std.json.encode(r.queries)
         let logs = std.json.encode(r.logs)
+        let issue: Option<str> = if is_problem(r) { .Some(fingerprint(r)) } else { .None }
         let _ = sql"""
-            INSERT INTO hemo_requests (id, at, method, route, status, us, db_us, query_count, queries, logs)
-            VALUES (${r.id}, ${Time { at: std.time.Timestamp { ns: r.started_ns } }}, ${r.method}, ${r.route}, ${r.status.to_i64()}, ${r.us.to_i64()}, ${r.db_us.to_i64()}, ${r.query_count.to_i64()}, CAST($queries::text AS jsonb), CAST($logs::text AS jsonb))
+            INSERT INTO hemo_requests (id, at, method, route, status, us, db_us, query_count, queries, logs, issue)
+            VALUES (${r.id}, ${Time { at: std.time.Timestamp { ns: r.started_ns } }}, ${r.method}, ${r.route}, ${r.status.to_i64()}, ${r.us.to_i64()}, ${r.db_us.to_i64()}, ${r.query_count.to_i64()}, CAST($queries::text AS jsonb), CAST($logs::text AS jsonb), $issue)
             ON CONFLICT (id) DO NOTHING
             """.exec()?
-        if r.status >= 500 { save_issue(fingerprint(r), title_of(r), "${r.method} ${r.route}", r.id, release)? }
+        if issue is .Some(print) { save_issue(print, title_of(r), "${r.method} ${r.route}", r.id, release)? }
     }
+}
+
+/// Why alerts can't be sent, if they are wanted and can't.
+priv fn alert_problem(s: Settings) -> Option<str> {
+    if s.alert_email.is_empty() { return .None }
+    if !is_address(s.alert_email) { return .Some("HEMO_ALERT_EMAIL is not an email address") }
+    if s.database_url.expose().is_empty() { return .Some("HEMO_ALERT_EMAIL needs DATABASE_URL, where issues are kept") }
+    // In development, mail without a server goes to the log.
+    if s.env is .Production && (parse_smtp(s.smtp_url.expose()) is .None || !is_address(s.mail_from)) { return .Some("HEMO_ALERT_EMAIL needs SMTP_URL and MAIL_FROM") }
+    .None
+}
+
+@derive(sql.Row)
+priv struct Alert { priv fingerprint: str, priv title: str, priv route: str, priv reopened: i64 }
+
+/// One email about every issue that is new or came back. After one, the next waits five minutes, so
+/// a bad release sends a few emails and not hundreds. Of several processes, one sends it.
+priv fn send_alerts(to: str, url: str) needs { sql.Db } fails { sql.Error } {
+    sql.tx(|mut tx: sql.Tx| -> () {
+        provide { sql.InTx(tx.id()) } {
+            // Older ones are from before alerts were turned on.
+            let due = sql"""
+                UPDATE hemo_issues SET alert_due = false, alerted_at = now()
+                WHERE alert_due AND resolved_at IS NULL AND ignored_at IS NULL AND last_seen > now() - interval '1 hour'
+                    AND NOT EXISTS (SELECT 1 FROM hemo_issues WHERE alerted_at > now() - interval '5 minutes')
+                RETURNING fingerprint, title, route, reopened
+                """.query_as<Alert>()?
+            if !due.is_empty() { deliver(alert_message(to, url, due)) catch { _ => fail sql.Error.Internal } }
+        }
+    })?
+}
+
+/// `text` on one line, and not too long for a subject.
+priv fn one_line(text: str) -> str {
+    let out: str = ""
+    let n: u64 = 0
+    for c in text.chars() {
+        if n == 120 { out.push("..."); break }
+        if c < ' ' || c == '\u{7f}' { out.push(" ") } else { out.push_char(c) }
+        n += 1
+    }
+    out
+}
+
+priv fn news(a: Alert) -> str { "${if a.reopened > 0 { "It's back" } else { "New" }}: ${one_line(a.title)}" }
+
+priv fn alert_message(to: str, url: str, due: [Alert]) -> Message {
+    let site: str = url.split("://").get_cloned(1) ?? url.clone()
+    let subject = if due.len() == 1 { "[$site] ${news(due[0])}" } else { "[$site] ${due.len()} issues are new or back" }
+    let text: str = ""
+    for a in due { text.push("${news(a)}\n${a.route}\n$url/hemo/issues/${a.fingerprint}\n\n") }
+    text.push("Resolve or ignore an issue on its page. An ignored one never sends an email.\n")
+    Message { to: to.clone(), subject, text }
 }
 
 /// Saves everything or nothing.
@@ -143,7 +228,7 @@ priv fn forget_old() needs { sql.Db } fails { sql.Error } {
 
 /// Saves every two seconds until cancelled. If the database is away the newest records wait in
 /// memory, up to a limit; requests never wait for this. `out` gets a copy to export.
-priv fn keep_saving(boot: str, release: str, out: std.sync.Shared<std.sync.Mutex<Vec<RequestRecord>>>, exporting: bool) needs { Database, Recorder, std.Log, std.sys.Clock, std.tasks.Tasks } {
+priv fn keep_saving(boot: str, release: str, out: std.sync.Shared<std.sync.Mutex<Vec<RequestRecord>>>, exporting: bool, alert_to: str, url: str) needs { Database, Recorder, std.Log, std.sys.Clock, std.tasks.Tasks } {
     let waiting: Option<Recorded> = .None
     let failing = false
     let streak: u64 = 0
@@ -170,6 +255,7 @@ priv fn keep_saving(boot: str, release: str, out: std.sync.Shared<std.sync.Mutex
                             let crashes = save_crashes(release) ?? 0
                             if crashes > 0 && exporting { queue_out(out, [crash_record(boot, streak)]) }
                         }
+                        if !alert_to.is_empty() { send_alerts(alert_to, url) ?? () }
                         if streak % 1_800 == 0 { forget_old() ?? () }
                     }
                     streak += 1

@@ -52,6 +52,7 @@ The order is Identity, then observability steps O1 to O3, then deployment, then 
 | Email over SMTP | Encoding and address checks tested. Checked live: Gmail's server up to the login, with an invalid login; refusal of bad certificates and of servers without encryption. **No message has been delivered through a real provider yet** |
 | TLS through AWS-LC | Checked live as a client on macOS arm64 |
 | Request recording, `/metrics`, issues, `/hemo` dashboard | Tested, checked live, dashboard and metrics in CI |
+| Issues from logged errors, ignoring, alert emails | Tested; checked live up to the email in the log. Not tried through a real mail provider |
 | Export to Grafana, `hemo observe`, dashboard and alert rules | Tested against a real Grafana, Tempo, Loki and Prometheus, also in CI: a request is found by its ID and every panel has data. Not tried: Grafana Cloud, or whether an alert reaches anyone |
 | Export to Sentry | The format is tested against a stand-in server. **Not tried with Sentry itself,** which needs an account |
 | `hemo profile` | Checked live on macOS and Linux, arm64: a planted slow function is named. Reading both formats is tested |
