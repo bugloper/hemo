@@ -99,7 +99,8 @@ git -c user.name=ci -c user.email=ci@localhost commit -q --allow-empty -m two
 printf '#!/bin/sh\n[ "$1" = db ] || { echo "I am broken"; exit 1; }\n' > ../broken
 if ssh -o UserKnownHostsFile=infra/.state/known_hosts "$admin@127.0.0.1" sudo hemo-release shop deploy \
     20990101000000-abcdef0 "$(sha256sum ../broken | cut -d' ' -f1)" "$(realpath ../broken)" > ../broken.log 2>&1; then fail "a broken release was accepted"; fi
-grep -q "I am broken" ../broken.log || fail "a broken release's output wasn't shown"
+# The hardened sandbox doesn't even start it, because it's a shell script.
+[ -n "$hardened" ] || grep -q "I am broken" ../broken.log || fail "a broken release's output wasn't shown"
 wait "$load" || { cat ../load.log; fail "requests were lost"; }
 cat ../load.log
 written=$(sed -n 's/^written //p' ../load.log)
