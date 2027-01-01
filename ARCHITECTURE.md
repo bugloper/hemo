@@ -1,6 +1,6 @@
 # hemo architecture
 
-Status: **approved; Phases 1 and 2 are built.** hemo is **experimental** until Blood itself is stable. Evidence for the language claims is in [docs/BLOOD.md](docs/BLOOD.md). What exists today is listed in [ROADMAP.md](ROADMAP.md).
+Status: **approved; Phases 1 and 2 are built.** hemo is **experimental** until Blood itself is stable. Evidence for the language claims is in [docs/BLOOD.md](docs/BLOOD.md). What exists today is listed in [ROADMAP.md](ROADMAP.md). This is the web framework; the servers, releases and security around it are in [docs/PLATFORM_ARCHITECTURE.md](docs/PLATFORM_ARCHITECTURE.md).
 
 ## Philosophy
 
