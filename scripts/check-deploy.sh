@@ -86,7 +86,11 @@ if [ -n "$hardened" ]; then
         "$(sudo ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub | cut -d' ' -f2)" >> infra/production.toml
 fi
 before=$(neighbour)
-echo yes | "$hemo" setup production $([ -n "$shared" ] || echo "--as $login")
+echo yes | "$hemo" setup production $([ -n "$shared" ] || echo "--as $login") || {
+    sudo journalctl -u caddy -n 30 --no-pager >&2 || true
+    sudo ss -tanp 'sport = :443 or sport = :80' >&2
+    fail "setup failed"
+}
 "$hemo" setup production --check | tee ../again.log
 grep -q 'changed=0 .*failed=0' ../again.log || fail "running setup again would change something"
 
