@@ -308,6 +308,30 @@ The first run downloads Ansible and Zig into `~/.hemo/tools`, about 520 MB. x64 
 
 Whoever has an SSH key for the `hemo` user has full control of the server. A basic setup like this doesn't make a server secure, and Blood's own documentation says not to use it in production yet.
 
+### Creating the server on DigitalOcean
+
+**This hasn't been tried with a real DigitalOcean account yet,** only against a stand-in for its API. Watch the first run, and check your account afterwards.
+
+hemo can create the server for you with [OpenTofu](https://opentofu.org/docs/intro/install) 1.13, which you install yourself:
+
+```sh
+hemo generate server production --cloud digitalocean example.com   # then set ssh_from in infra/production.toml
+export DIGITALOCEAN_TOKEN=...                                       # from your account; hemo never stores it
+export TF_VAR_state_passphrase=...                                  # from `openssl rand -hex 32`; keep a copy
+hemo infra plan production                                          # shows what would be created
+hemo infra apply production                                         # shows it again, and asks
+hemo setup production && hemo deploy production
+```
+
+That creates one Ubuntu 24.04 server, a firewall that allows only the web and SSH from `ssh_from`, your SSH key if the account doesn't have it, and a DNS record if you set `dns_zone`. `apply` writes the server's address into `infra/production.toml`.
+
+- **It costs money** until `hemo infra destroy production`, which also deletes the database and any backups on the server. hemo doesn't check that you have another copy.
+- **Nothing else can delete the server.** Changing its region, for example, is refused, because it would mean a new server.
+- **If your own address changes,** SSH stops working. Update `ssh_from` and apply again.
+- **hemo's record of what it created** is in `infra/.state`, encrypted and outside git. Without that folder and the passphrase, hemo can't change or destroy the server, so back both up.
+
+For another provider, add a folder like [`providers/digitalocean`](providers/digitalocean). Nothing in hemo's code needs to change.
+
 ### Checking a server's security
 
 ```sh

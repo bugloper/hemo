@@ -1,0 +1,96 @@
+/// Creating and destroying a server with OpenTofu. What gets created is in `providers/PROVIDER`.
+namespace hemo_cli
+
+priv const PASSPHRASE: str = "TF_VAR_state_passphrase"
+
+/// The same file with another `server.host`, or a refusal if it isn't written as hemo writes it.
+pub fn with_host(text: str, old: str, new: str, path: str) -> str fails { Refused } {
+    let line = "host = \"$old\""
+    if text.split(line).len() != 2 { fail Refused { why: "put `host = \"$new\"` under [server] in $path yourself; hemo couldn't find `$line`" } }
+    text.replace(line, "host = \"$new\"")
+}
+
+/// A public key, and never a private one given by mistake.
+pub fn public_key(text: str, path: str) -> str fails { Refused } {
+    let key = text.trim()
+    for kind in ["ssh-", "ecdsa-", "sk-"] { if key.starts_with(kind) && !key.contains("\n") { return key.clone() } }
+    fail Refused { why: "$path isn't an SSH public key; cloud.ssh_key must name the .pub file" }
+}
+
+/// OpenTofu's `-var` arguments for one environment.
+pub fn cloud_variables(t: Target, environment: str, key: str) -> Vec<str> {
+    let from: Vec<str> = []
+    for a in t.ssh_from.split(",") { if !a.trim().is_empty() { from.push("\"${a.trim()}\"") } }
+    let all: Vec<str> = []
+    for v in [
+        "name=${"${t.app}-$environment".replace("_", "-")}", "region=${t.place}", "size=${t.size}", "ssh_public_key=$key",
+        "ssh_from=[${std.text.join(from, ",")}]", "domain=${t.domain}", "dns_zone=${t.dns_zone}",
+    ] { all.push("-var"); all.push(v.clone()) }
+    all
+}
+
+priv fn tofu(environment: str, folder: str, here: str, args: [str]) -> Vec<str> {
+    let argv: Vec<str> = ["env", "TF_DATA_DIR=$here/$STATE/$environment.tofu", "TF_IN_AUTOMATION=1", "tofu", "-chdir=$folder"]
+    for a in args { argv.push(a.clone()) }
+    argv
+}
+
+/// `action` is plan, apply or destroy. Only the plan that was shown is ever applied.
+pub fn infra(action: str, environment: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Refused, std.sys.IoError, std.Malformed } {
+    let t = read_target(environment)?
+    let path = "infra/$environment.toml"
+    if t.provider.is_empty() { fail Refused { why: "$path has no [cloud] section, so there is nothing to create" } }
+    let folder = std.path.join(checkout()?, "providers/${t.provider}")
+    if !std.sys.Fs.exists("$folder/main.tf")? { fail Refused { why: "hemo has no provider `${t.provider}`" } }
+    if (std.sys.Env.var(PASSPHRASE) ?? "").len() < 16 {
+        fail Refused { why: "set $PASSPHRASE to at least 16 characters, such as from `openssl rand -hex 32`. It encrypts hemo's record of what it created; keep a copy, because without it hemo can't change or destroy the server" }
+    }
+    let version: Option<str> = try capture(["tofu", "version"])
+    if version is .None { fail Refused { why: "install OpenTofu 1.13 first: https://opentofu.org/docs/intro/install" } }
+
+    let home = std.sys.Env.var("HOME") ?? ""
+    let key_path = if t.ssh_key.starts_with("~/") { t.ssh_key.replace("~/", "$home/") } else { t.ssh_key.clone() }
+    let key = public_key(std.sys.Fs.read_text(key_path)?, t.ssh_key)?
+    let here = capture(["pwd", "-P"])?
+    let plan_file = "$here/$STATE/$environment.tfplan"
+    must(tofu(environment, folder, here, ["init", "-input=false", "-reconfigure", "-lockfile=readonly", "-no-color", "-backend-config=path=$here/$STATE/$environment.tfstate"]), "OpenTofu couldn't start; nothing was changed")?
+
+    let plan: Vec<str> = ["plan", "-input=false", "-detailed-exitcode", "-out=$plan_file"]
+    for v in cloud_variables(t, environment, key) { plan.push(v.clone()) }
+    if action == "destroy" { for a in ["-destroy", "-var", "allow_destroy=true"] { plan.push(a.clone()) } }
+    // 0 is nothing to do, 2 is changes, and anything else is an error.
+    let code = program(tofu(environment, folder, here, plan))
+    if code != 0 && code != 2 { fail Refused { why: "OpenTofu refused; nothing was changed" } }
+    if action == "plan" { return code }
+
+    if code == 2 {
+        std.sys.Stdio.write_out(if action == "destroy" {
+            """
+
+            This deletes the server and everything on it: the database, uploaded files and the backups
+            kept there. hemo doesn't check that you have another copy.
+            """
+        } else {
+            """
+
+            A new server costs money from now until `hemo infra destroy $environment`.
+            """
+        })?
+        confirm(environment)?
+        must(tofu(environment, folder, here, ["apply", "-input=false", plan_file]), "OpenTofu stopped partway. What it finished is recorded, so run the same command again")?
+    }
+
+    let address = if action == "destroy" { "" } else { capture(tofu(environment, folder, here, ["output", "-raw", "address"]))? }
+    if address != t.host {
+        std.sys.write_text(path, with_host(std.sys.Fs.read_text(path)?, t.host, address, path)?)?
+        std.sys.Stdio.write_out("  update  $path\n")?
+    }
+    if action == "destroy" {
+        // The provider may give the address to someone else, whose server has another host key.
+        if !t.host.is_empty() && std.sys.Fs.exists("$STATE/known_hosts")? { let _: Option<str> = try capture(["ssh-keygen", "-R", t.host.clone(), "-f", "$STATE/known_hosts"]) }
+        return 0
+    }
+    if t.dns_zone.is_empty() { std.sys.Stdio.write_out("\nPoint the DNS of ${t.domain} at $address.\n")? }
+    std.sys.Stdio.write_out("\nnext: hemo setup $environment, then hemo deploy $environment. A new server can need a minute before you can log in.\n")?
+    0
+}

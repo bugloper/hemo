@@ -1,0 +1,29 @@
+namespace hemo_cli
+
+test "infra: a new file needs ssh_from, and then has no server yet" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("package.blood", "Package {\n    name: \"shop\"\n}")?
+        std.sys.Fs.make_dir_all("infra")?
+        let _ = new_cloud_server("production", "digitalocean", "shop.example.com")?
+        let text = std.sys.Fs.read_text("infra/production.toml")?
+        assert (try parse_target(text, "f")) is .Err(_)
+        for bad in ["me", "1.2.3.4/32\\\"]", "$$(id)"] { assert (try parse_target(text.replace("ssh_from = \"\"", "ssh_from = \"$bad!\""), "f")) is .Err(_) }
+
+        let filled = text.replace("ssh_from = \"\"", "ssh_from = \"198.51.100.7/32, 2001:db8::/32\"")
+        std.sys.write_text("infra/production.toml", filled)?
+        assert (try { let _ = open_target("production")?; false } catch { Refused { why } => why.contains("hemo infra apply production"), _ => false })
+        let t = read_target("production")?
+        let vars = cloud_variables(t, "production", "ssh-ed25519 AAAA")
+        assert vars.contains("name=shop-production") && vars.contains("ssh_from=[\"198.51.100.7/32\",\"2001:db8::/32\"]")
+
+        let made = with_host(filled, "", "203.0.113.10", "f")?
+        assert parse_target(made, "f")?.host == "203.0.113.10"
+        assert with_host(made, "203.0.113.10", "", "f")? == filled
+        assert (try with_host("[server]\nhost='x'", "x", "y", "f")) is .Err(_)
+    }
+}
+
+test "infra: only a public key is sent" {
+    assert public_key("ssh-ed25519 AAAA ada@laptop\n", "k")? == "ssh-ed25519 AAAA ada@laptop"
+    for bad in ["", "-----BEGIN OPENSSH PRIVATE KEY-----\nabc", "ssh-ed25519 AAAA\nssh-rsa BBBB"] { assert (try public_key(bad, "k")) is .Err(_) }
+}

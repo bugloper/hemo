@@ -94,3 +94,10 @@ Made while building the example app:
 
 60. **`hemo.transaction` leaves `provide { sql.InTx(tx) }` to the app.** A block uses the database of the place it was written, so a version that hid the line compiled and rolled nothing back. What it adds to `sql.tx` is that failures are already a `hemo.Error`.
 61. **The example app is a member of this workspace,** not a copy with its own framework, so it can't fall behind.
+
+Made while adding `hemo infra`:
+
+62. **hemo creates the server and its network, and nothing inside it.** `hemo setup` does the rest the same way on any server, so there is no cloud-init.
+63. **`apply` applies only the plan it has just shown,** after you type the environment's name. A saved plan could be out of date.
+64. **OpenTofu itself refuses to delete the server,** through `prevent_destroy`, except for `hemo infra destroy`. A check in hemo would have to understand every provider's plans.
+65. **The server's address goes into `infra/ENV.toml`,** so that everyone with the repository can deploy, not only whoever has the state.

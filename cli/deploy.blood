@@ -8,6 +8,7 @@ priv const STATE: str = "infra/.state"
 @derive(config.Config)
 pub struct Target {
     pub app: str,
+    /// Empty until `hemo infra apply` has created the server.
     @config.Config(key: "server.host")
     pub host: str,
     @config.Config(key: "server.ssh_port")
@@ -32,9 +33,25 @@ pub struct Target {
     /// Ids of `hemo audit` checks that may fail, separated by commas.
     @config.Config(key: "audit.accept")
     pub accept: str = "",
+    /// The rest are set only if `hemo infra` creates the server. `provider` is a folder in
+    /// `providers`, and the region and size are that provider's own names.
+    @config.Config(key: "cloud.provider")
+    pub provider: str = "",
+    @config.Config(key: "cloud.region")
+    pub place: str = "",
+    @config.Config(key: "cloud.size")
+    pub size: str = "",
+    /// Networks that may use SSH, separated by commas.
+    @config.Config(key: "cloud.ssh_from")
+    pub ssh_from: str = "",
+    @config.Config(key: "cloud.ssh_key")
+    pub ssh_key: str = "~/.ssh/id_ed25519.pub",
+    /// A domain whose DNS the provider hosts. Empty creates no record.
+    @config.Config(key: "cloud.dns_zone")
+    pub dns_zone: str = "",
 }
 
-priv const TARGET_KEYS: [str; 11] = ["app", "server.host", "server.ssh_port", "web.domain", "backup.destination", "backup.keep_days", "shared.user", "shared.caddy", "shared.network", "shared.sites", "audit.accept"]
+priv const TARGET_KEYS: [str; 17] = ["app", "server.host", "server.ssh_port", "web.domain", "backup.destination", "backup.keep_days", "shared.user", "shared.caddy", "shared.network", "shared.sites", "audit.accept", "cloud.provider", "cloud.region", "cloud.size", "cloud.ssh_from", "cloud.ssh_key", "cloud.dns_zone"]
 
 /// Whether `text` starts with a letter or digit and has only those and `extra` characters. These
 /// values reach other programs, so nothing that could mean something to a shell gets through.
@@ -58,7 +75,15 @@ pub fn parse_target(text: str, path: str) -> Target fails { Refused } {
     for k in TARGET_KEYS { if snapshot.contains(k) { known += 1 } }
     if snapshot.len() != known { fail Refused { why: "$path has a setting hemo doesn't know; it knows ${std.text.join(TARGET_KEYS.to_vec(), ", ")}" } }
     if !is_app_name(target.app) { fail Refused { why: "$path: app must be the name in package.blood" } }
-    if !is_plain(target.host, ".-") { fail Refused { why: "$path: server.host must be an IPv4 address or a host name" } }
+    if !target.provider.is_empty() {
+        for v in [target.provider.clone(), target.place.clone(), target.size.clone()] {
+            if !is_plain(v, "-") { fail Refused { why: "$path: [cloud] needs a provider, region and size" } }
+        }
+        if !is_plain(target.ssh_from.replace(" ", "").replace(":", ""), "./,") { fail Refused { why: "$path: cloud.ssh_from must be the networks that may use SSH, such as your own address and /32" } }
+        if !target.dns_zone.is_empty() && !is_plain(target.dns_zone, ".-") { fail Refused { why: "$path: cloud.dns_zone must be a domain" } }
+        if target.ssh_port != 22 || !target.caddy.is_empty() { fail Refused { why: "$path: [cloud] doesn't work with server.ssh_port or [shared]" } }
+    }
+    if !(target.host.is_empty() && !target.provider.is_empty()) && !is_plain(target.host, ".-") { fail Refused { why: "$path: server.host must be an IPv4 address or a host name" } }
     if !is_plain(target.domain, ".-") { fail Refused { why: "$path: web.domain must be a domain, without https://" } }
     if !target.destination.is_empty() && !is_plain(target.destination, ":/._-@") { fail Refused { why: "$path: backup.destination has characters hemo doesn't allow" } }
     if target.keep_days < 1 || target.keep_days > 3_650 { fail Refused { why: "$path: backup.keep_days must be from 1 to 3650" } }
@@ -75,7 +100,7 @@ pub fn parse_target(text: str, path: str) -> Target fails { Refused } {
     target
 }
 
-priv fn open_target(environment: str) -> Target needs { std.sys.Fs } fails { Refused, std.sys.IoError, std.Malformed } {
+priv fn read_target(environment: str) -> Target needs { std.sys.Fs } fails { Refused, std.sys.IoError, std.Malformed } {
     let path = "infra/$environment.toml"
     if !is_plain(environment, "_-") { fail Refused { why: "`$environment` can't be an environment name" } }
     if !std.sys.Fs.exists(path)? { fail Refused { why: "$path is missing; create it with: hemo generate server $environment HOST DOMAIN" } }
@@ -83,15 +108,29 @@ priv fn open_target(environment: str) -> Target needs { std.sys.Fs } fails { Ref
     parse_target(std.sys.Fs.read_text(path)?, path)?
 }
 
+/// A target with a server to talk to.
+priv fn open_target(environment: str) -> Target needs { std.sys.Fs } fails { Refused, std.sys.IoError, std.Malformed } {
+    let t = read_target(environment)?
+    if t.host.is_empty() { fail Refused { why: "there is no server yet; create it with: hemo infra apply $environment" } }
+    t
+}
+
+/// Creates `infra/ENVIRONMENT.toml` for a server that hemo will create.
+pub fn new_cloud_server(environment: str, provider: str, domain: str) -> Vec<str> needs { std.sys.Fs } fails { Refused, std.sys.IoError, std.Malformed } {
+    if !is_plain(provider, "-") { fail Refused { why: "`$provider` can't be a provider" } }
+    new_server(environment, "", domain, CLOUD.replace("PROVIDER", provider))?
+}
+
 /// Creates `infra/ENVIRONMENT.toml`.
-pub fn new_server(environment: str, host: str, domain: str) -> Vec<str> needs { std.sys.Fs } fails { Refused, std.sys.IoError, std.Malformed } {
+pub fn new_server(environment: str, host: str, domain: str, cloud: str = "") -> Vec<str> needs { std.sys.Fs } fails { Refused, std.sys.IoError, std.Malformed } {
     let path = "infra/$environment.toml"
     if !is_plain(environment, "_-") { fail Refused { why: "`$environment` can't be an environment name" } }
     if std.sys.Fs.exists(path)? { fail Refused { why: "$path already exists" } }
     let package = std.sys.Fs.read_text("package.blood")?
     let app = package.split("name: \"").get_cloned(1) ?? ""
-    let text = SERVER.replace("NAME", app.split("\"").get_cloned(0) ?? "").replace("HOST", host).replace("DOMAIN", domain)
-    let _ = parse_target(text, path)?
+    let text = "$SERVER$cloud".replace("NAME", app.split("\"").get_cloned(0) ?? "").replace("HOST", host).replace("DOMAIN", domain)
+    // A new [cloud] section leaves ssh_from for you to fill in.
+    let _ = parse_target(text.replace("ssh_from = \"\"", "ssh_from = \"192.0.2.1/32\""), path)?
     write_new(path, "$text\n")?
     [path]
 }
@@ -122,6 +161,14 @@ priv fn capture(argv: Vec<str>) -> str needs { std.sys.Process, std.sys.Stdio } 
         fail Refused { why: "`$name` failed; nothing was changed" }
     }
     out.stdout.trim()
+}
+
+/// Goes on only if `word` is typed.
+priv fn confirm(word: str) needs { std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    std.sys.Stdio.write_out("\n\nType $word to continue: ")?
+    let answer = std.bytes.Bytes.new()
+    let _ = std.sys.Stdio.read_in(mut answer)?
+    if (std.bytes.to_str(answer.view_of()) ?? "").trim() != word { fail Refused { why: "nothing was changed" } }
 }
 
 priv fn must(argv: Vec<str>, why: str) needs { std.sys.Process, std.sys.Stdio } fails { Refused } {
@@ -175,13 +222,8 @@ pub fn setup(environment: str, first_user: str, check: bool) -> u8 needs { std.s
 
 
             hemo and Blood are experimental: Blood's own documentation says not to use it in production.
-
-            Type yes to continue: 
-            """.trim_end())?
-        std.sys.Stdio.write_out(" ")?
-        let answer = std.bytes.Bytes.new()
-        let _ = std.sys.Stdio.read_in(mut answer)?
-        if (std.bytes.to_str(answer.view_of()) ?? "").trim() != "yes" { fail Refused { why: "nothing was changed" } }
+            """)?
+        confirm("yes")?
     }
     let home = tools("install-ansible.sh")?
     let playbook = if shared { "deploy/shared.yml" } else { "deploy/server.yml" }

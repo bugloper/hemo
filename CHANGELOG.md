@@ -36,3 +36,5 @@
 - `hemo new`, `generate controller`, `server`, `routes` and `test`.
 - `hemo.transaction`, and an example app in `examples/tracker`.
 - **Fixed:** in a new app's `.env.example`, `OTEL_SERVICE_NAME` had the app's name in it, so Grafana didn't get the name. In an app you already have, correct that line in `.env`.
+- `hemo infra plan`, `apply` and `destroy` create a server on DigitalOcean with OpenTofu, and `hemo generate server ENV --cloud digitalocean DOMAIN`. Not yet tried with a real account.
+- **Fixed:** a scheduled job could run twice when the app's clock was slightly behind the database's.

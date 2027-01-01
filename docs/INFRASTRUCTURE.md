@@ -1,6 +1,6 @@
 # Infrastructure and deployment: proposal
 
-Status: **approved on 2026-12-31. Steps I0 and I1 are built; the rest is design.** The decisions are listed at the end.
+Status: **approved on 2026-12-31. Steps I0 and I1 are built, and a first version of I2; the rest is design.** The decisions are listed at the end.
 
 **[T]** means I ran it on Blood v0.0.28 on this Mac. **[D]** means it comes from documentation. Anything unmarked is design.
 
@@ -25,7 +25,7 @@ Status: **approved on 2026-12-31. Steps I0 and I1 are built; the rest is design.
 | Release size | A small hemo app is a 1.1 MB binary on macOS **[T]** |
 | **Building for Linux on a Mac** | Works with the official Zig release as the C compiler, for arm64 and x64, in about 30 seconds **[T]**. `scripts/install-linux-builder.sh` installs it |
 | Running hemo on Linux | Tests pass on Ubuntu 24.04 x64 and arm64 in CI, and a generated app builds and serves there **[T]** |
-| Test machine | A local Ubuntu VM with Lima. `tofu` and `caddy` are not installed yet |
+| Test machine | A local Ubuntu VM with Lima. Caddy runs there and in CI |
 
 ### Gaps in hemo to close first
 
@@ -180,6 +180,14 @@ hemo passes inputs as generated JSON and reads outputs as JSON, so it never writ
 "Other providers supported by OpenTofu" therefore means anyone can add a folder. It doesn't mean they all work.
 
 ### OpenTofu commands
+
+**Built, smaller than the plan below:**
+
+- **The commands are `plan`, `apply` and `destroy`.** `plan` exits with 2 if anything differs, which also shows drift. There is no `--approve` for CI.
+- **A provider has no manifest and no `discover` folder.** Regions and sizes are the provider's own names, and its plugin reads its own credentials.
+- **One server, no managed database, no cloud-init.** State stays on your machine.
+- **`destroy` warns that backups on the server go too,** but doesn't check that there are others.
+- **Any network is accepted in `ssh_from`,** including 0.0.0.0/0, if you write it.
 
 | Command | Behaviour |
 |---|---|

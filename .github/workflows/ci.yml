@@ -38,6 +38,24 @@ jobs:
       - name: A generated app works, and its data arrives in Grafana
         run: scripts/check-generated-app.sh export
 
+  # Against a stand-in for DigitalOcean's API, so it needs no account.
+  infra:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: opentofu/setup-opentofu@v2.0.2
+        with:
+          tofu_version: 1.13.14
+          tofu_wrapper: false
+      - name: Install Blood
+        run: |
+          curl --proto '=https' -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.28
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: blood build --release cli -o bin/hemo
+      - name: A server can be created, changed and destroyed
+        run: scripts/check-infra.sh
+
   # These machines are real Ubuntu servers with systemd, so one can deploy to itself.
   deploy:
     strategy:

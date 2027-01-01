@@ -24,6 +24,11 @@ usage: hemo <command>
   observe                     start Grafana on this machine (needs Docker)
   generate server ENV HOST DOMAIN
                               add infra/ENV.toml, which describes a server
+  generate server ENV --cloud PROVIDER DOMAIN
+                              the same for a server that hemo creates (digitalocean)
+  infra plan ENV              show what would be created or changed (exits with 2 if anything)
+  infra apply ENV             create or change the server
+  infra destroy ENV           delete the server and everything on it
   setup ENV [--as USER]       set up an Ubuntu 24.04 server (USER, who can log in now, is root)
   setup ENV --check           show what running setup again would change
   deploy ENV                  test, build and release the last commit
@@ -98,6 +103,8 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs,
             "profile" if args.len() == 2 || args.len() == 3 => profile(args[1], args.get_cloned(2))?,
             "observe" if args.len() == 1 => program(["sh", std.path.join(checkout()?, "scripts/observe.sh")]),
             "generate" | "g" if args.len() == 5 && args[1] == "server" => { report(new_server(args[2], args[3], args[4])?)?; 0 }
+            "generate" | "g" if args.len() == 6 && args[1] == "server" && args[3] == "--cloud" => { report(new_cloud_server(args[2], args[4], args[5])?)?; 0 }
+            "infra" if args.len() == 3 && (args[1] == "plan" || args[1] == "apply" || args[1] == "destroy") => infra(args[1], args[2])?,
             "setup" if args.len() == 2 => setup(args[1], "root", false)?,
             "setup" if args.len() == 3 && args[2] == "--check" => setup(args[1], "hemo", true)?,
             "setup" if args.len() == 4 && args[2] == "--as" => setup(args[1], args[3], false)?,

@@ -770,3 +770,19 @@ priv const SERVER: str = """
     # network = "edge"              # the Docker network it shares with the sites
     # sites = "/opt/proxy/sites"    # its folder of site files, on the server
     """
+
+/// Added to `SERVER` when hemo creates the server.
+priv const CLOUD: str = """
+
+
+    # What `hemo infra apply ENV` creates. It fills in server.host above.
+    [cloud]
+    provider = "PROVIDER"
+    region = "sgp1"                 # the provider's own names
+    size = "s-1vcpu-2gb"
+    # Who may connect to SSH: your own address and /32. Separate several with commas.
+    ssh_from = ""
+    ssh_key = "~/.ssh/id_ed25519.pub"
+    # Set this if the provider hosts your domain's DNS, and hemo adds the record.
+    # dns_zone = "example.com"
+    """
