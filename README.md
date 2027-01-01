@@ -1,5 +1,7 @@
 # hemo
 
+<img src="docs/assets/hemo.svg" alt="" width="360">
+
 A batteries-included web framework for [Blood](docs/BLOOD.md). It has Rails' conventions and generators, with the compiler checking the wiring.
 
 > **Experimental. Do not use it in production.** Blood itself says it is not ready for production, and hemo is unfinished: it has had little real use, and nobody has audited it. See the [status table](ROADMAP.md#capability-status).
