@@ -16,6 +16,11 @@ pub struct Credentials {
     priv writes: bool,
 }
 
+/// The hash of the token that says who this is, or nothing. It can't be used to sign in.
+priv fn digest_of(c: Credentials) -> str {
+    match c.bearer { .Some(t) => token_digest(t), .None => match c.session { .Some(t) => token_digest(t), .None => "" } }
+}
+
 /// The signed-in user, looked up when asked for.
 pub service Identity {
     fn user_id() -> Option<i64> fails { Error }

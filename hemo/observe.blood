@@ -48,6 +48,12 @@ pub fn install_tables() needs { sql.Db } fails { sql.Error } {
         ALTER TABLE hemo_issues ADD COLUMN IF NOT EXISTS first_release TEXT NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS last_release TEXT NOT NULL DEFAULT '',
             ADD COLUMN IF NOT EXISTS ignored_at TIMESTAMPTZ, ADD COLUMN IF NOT EXISTS alert_due BOOLEAN NOT NULL DEFAULT false, ADD COLUMN IF NOT EXISTS alerted_at TIMESTAMPTZ;
         ALTER TABLE hemo_requests ADD COLUMN IF NOT EXISTS issue TEXT;
+        ALTER TABLE hemo_requests ADD COLUMN IF NOT EXISTS user_id BIGINT;
+        CREATE TABLE IF NOT EXISTS hemo_issue_users (
+            fingerprint TEXT NOT NULL REFERENCES hemo_issues ON DELETE CASCADE,
+            user_id BIGINT NOT NULL,
+            PRIMARY KEY (fingerprint, user_id)
+        );
         CREATE INDEX IF NOT EXISTS hemo_requests_issue ON hemo_requests (issue, at) WHERE issue IS NOT NULL;
         CREATE TABLE IF NOT EXISTS hemo_processes (
             boot TEXT PRIMARY KEY,
@@ -130,6 +136,14 @@ priv fn save_issue(print: str, title: str, route: str, request: str, release: st
         """.exec()?
 }
 
+/// Whose session or API token this was, if they are still signed in.
+priv fn user_behind(digest: str) -> Option<i64> needs { sql.Db } fails { sql.Error } {
+    sql"""
+        SELECT user_id FROM hemo_sessions WHERE token_digest = $digest AND expires_at > now()
+        UNION ALL SELECT user_id FROM hemo_tokens WHERE token_digest = $digest AND (expires_at IS NULL OR expires_at > now()) LIMIT 1
+        """.scalar_opt<i64>()?
+}
+
 priv fn save_all(got: Recorded, boot: str, release: str) needs { sql.Db } fails { sql.Error } {
     let _ = sql"INSERT INTO hemo_processes (boot) VALUES ($boot) ON CONFLICT (boot) DO UPDATE SET seen_at = now()".exec()?
     for t in got.routes {
@@ -140,16 +154,20 @@ priv fn save_all(got: Recorded, boot: str, release: str) needs { sql.Db } fails 
                 max_us = greatest(m.max_us, EXCLUDED.max_us), db_us = m.db_us + EXCLUDED.db_us, queries = m.queries + EXCLUDED.queries
             """.exec()?
     }
+    // Only apps with `hemo generate auth` have accounts.
+    let has_accounts = !got.requests.is_empty() && sql"SELECT to_regclass('hemo_sessions') IS NOT NULL AND to_regclass('hemo_tokens') IS NOT NULL".scalar<bool>()?
     for r in got.requests {
         let queries = std.json.encode(r.queries)
         let logs = std.json.encode(r.logs)
         let issue: Option<str> = if is_problem(r) { .Some(fingerprint(r)) } else { .None }
+        let user: Option<i64> = if issue is .Some(_) && has_accounts && !r.who.is_empty() { user_behind(r.who)? } else { .None }
         let _ = sql"""
-            INSERT INTO hemo_requests (id, at, method, route, status, us, db_us, query_count, queries, logs, issue)
-            VALUES (${r.id}, ${Time { at: std.time.Timestamp { ns: r.started_ns } }}, ${r.method}, ${r.route}, ${r.status.to_i64()}, ${r.us.to_i64()}, ${r.db_us.to_i64()}, ${r.query_count.to_i64()}, CAST($queries::text AS jsonb), CAST($logs::text AS jsonb), $issue)
+            INSERT INTO hemo_requests (id, at, method, route, status, us, db_us, query_count, queries, logs, issue, user_id)
+            VALUES (${r.id}, ${Time { at: std.time.Timestamp { ns: r.started_ns } }}, ${r.method}, ${r.route}, ${r.status.to_i64()}, ${r.us.to_i64()}, ${r.db_us.to_i64()}, ${r.query_count.to_i64()}, CAST($queries::text AS jsonb), CAST($logs::text AS jsonb), $issue, $user)
             ON CONFLICT (id) DO NOTHING
             """.exec()?
         if issue is .Some(print) { save_issue(print, title_of(r), "${r.method} ${r.route}", r.id, release)? }
+        if issue is .Some(print) && user is .Some(id) { let _ = sql"INSERT INTO hemo_issue_users (fingerprint, user_id) VALUES ($print, $id) ON CONFLICT DO NOTHING".exec()? }
     }
 }
 

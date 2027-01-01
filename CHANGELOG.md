@@ -43,3 +43,4 @@
 - **Fixed:** `hemo setup` installed Ubuntu's old Caddy, which can't serve an app, if the server's package list was less than an hour old. The first deploy then failed.
 - Error tracking: an error the app logs opens an issue even if the request succeeds, issues list their latest requests and can be ignored, and `HEMO_ALERT_EMAIL` gets an email when one is new or comes back. Sentry stays optional. Run `hemo db migrate` after updating.
 - A crash on a server becomes an issue that names the cause, function, file and line. Run `hemo setup` again to turn this on for an existing server.
+- Issues show how many signed-in users they reached, without any change to the app. Run `hemo db migrate` after updating.

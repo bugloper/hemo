@@ -224,12 +224,12 @@ std.Log.error("the receipt wasn't printed", [.Str("printer", name)])
 ```
 
 - **Grouping:** numbers, long random ids and quoted text are ignored, so `order 17` and `order 18` are one issue.
-- **Each issue** shows how often it happened, in which release it began, and its latest requests with their queries and log lines.
+- **Each issue** shows how often it happened, how many signed-in users it reached, in which release it began, and its latest requests with their queries and log lines.
 - **Resolve** it when it's fixed; it reopens if it happens again. **Ignore** it to keep counting without hearing about it.
 - **Crashes:** on a server that `hemo setup` prepared, a crash becomes an issue with its cause, function, file and line, such as `crashed: bounds_check in shop.pick at app/pick.blood:12: index 7 out of bounds for len 3`. It takes up to about a minute, and needs the app to be running again. Elsewhere, and for a process that was killed, the issue only says that one ended, and its output is in your terminal or your host's log.
 - **Email:** set `HEMO_ALERT_EMAIL` to hear about issues that are new or came back. There is at most one email every five minutes, listing all of them. It contains each issue's title, which is your log message with its values, so don't log secrets or personal data.
 
-Failed requests are kept for 7 days and issues until you delete them from `hemo_issues`. hemo doesn't record which user was affected, stack traces or errors in the browser. If the database or the mail server is down, no email arrives, so also watch `/up` from somewhere else.
+Failed requests are kept for 7 days and issues until you delete them from `hemo_issues`. For a request with an error, hemo also keeps the number of the signed-in user, when the app uses `hemo generate auth`. It stays with the issue after the account is deleted, and is never sent to Grafana or Sentry. hemo doesn't record stack traces or errors in the browser. If the database or the mail server is down, no email arrives, so also watch `/up` from somewhere else.
 
 ### Grafana and Sentry
 

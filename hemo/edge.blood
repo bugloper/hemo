@@ -63,8 +63,8 @@ pub fn method_name(m: http.Method) -> str {
 priv fn answer(boot_id: u64, env: Env, url: str, meta: http.RequestMeta, mut req: http.Request) -> http.Response needs { App, Recorder, std.Log, std.sys.Clock } {
     let started = std.sys.Clock.now()
     let route: str = if req.pattern.is_empty() { "(no route)" } else { req.pattern.clone() }
-    Recorder.begin()
     let context = context_of(boot_id, env, url, meta)
+    Recorder.begin(digest_of(credentials(context, req)))
     let response = if req.match_status == 405 {
         http.Response.status_problem(405).with_header("Allow", req.allow)
     } else if req.match_status == 404 || req.route_id == http.NO_ROUTE {

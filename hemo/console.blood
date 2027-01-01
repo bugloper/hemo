@@ -135,10 +135,10 @@ priv fn failing(n: i64) -> str { if n > 0 { "n bad" } else { "n" } }
 priv struct RouteRow { priv method: str, priv route: str, priv count: i64, priv errors: i64, priv mean_us: i64, priv max_us: i64, priv db_us: i64, priv queries: i64 }
 
 @derive(sql.Row)
-priv struct IssueRow { priv fingerprint: str, priv title: str, priv route: str, priv count: i64, priv first_seen: str, priv last_seen: str, priv last_request: str, priv resolved: bool, priv ignored: bool, priv reopened: i64, priv first_release: str, priv last_release: str }
+priv struct IssueRow { priv fingerprint: str, priv title: str, priv route: str, priv count: i64, priv first_seen: str, priv last_seen: str, priv last_request: str, priv resolved: bool, priv ignored: bool, priv reopened: i64, priv first_release: str, priv last_release: str, priv users: i64 }
 
 @derive(sql.Row)
-priv struct RequestRow { priv id: str, priv at: str, priv method: str, priv route: str, priv status: i64, priv us: i64, priv db_us: i64, priv query_count: i64, priv queries: str, priv logs: str }
+priv struct RequestRow { priv id: str, priv at: str, priv method: str, priv route: str, priv status: i64, priv us: i64, priv db_us: i64, priv query_count: i64, priv queries: str, priv logs: str, priv user_id: Option<i64> }
 
 priv fn route_link(method: str, route: str) -> html.Url {
     (html.Url.parse("/hemo/route") ?? html.Url.invalid()).with_query([("method", method.clone()), ("route", route.clone())])
@@ -157,7 +157,8 @@ priv fn request_table(rows: [RequestRow]) -> html.Html {
 priv fn issue_rows(filter: sql.Query, limit: i64) -> Vec<IssueRow> needs { sql.Db } fails { sql.Error } {
     sql"""
         SELECT fingerprint, title, route, count, to_char(first_seen AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') AS first_seen, to_char(last_seen AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') AS last_seen,
-            last_request, resolved_at IS NOT NULL AS resolved, ignored_at IS NOT NULL AS ignored, reopened, first_release, last_release
+            last_request, resolved_at IS NOT NULL AS resolved, ignored_at IS NOT NULL AS ignored, reopened, first_release, last_release,
+            (SELECT count(*) FROM hemo_issue_users u WHERE u.fingerprint = hemo_issues.fingerprint) AS users
         FROM hemo_issues WHERE $filter ORDER BY hemo_issues.last_seen DESC LIMIT $limit
         """.query_as<IssueRow>()?
 }
@@ -165,10 +166,10 @@ priv fn issue_rows(filter: sql.Query, limit: i64) -> Vec<IssueRow> needs { sql.D
 priv fn issue_table(rows: [IssueRow]) -> html.Html {
     if rows.is_empty() { return html"<p class=\"quiet\">None.</p>" }
     let lines = [html"""
-        <tr><td><a href="/hemo/issues/${i.fingerprint}">${i.title}</a><br><code class="quiet">${i.route}</code></td><td class="n">${i.count}</td><td class="n">${i.last_seen}</td></tr>
+        <tr><td><a href="/hemo/issues/${i.fingerprint}">${i.title}</a><br><code class="quiet">${i.route}</code></td><td class="n">${i.count}</td><td class="n">${i.users}</td><td class="n">${i.last_seen}</td></tr>
         """ for i in rows]
     html"""
-        <div class="scroll"><table><tr><th>What happened</th><th class="n">Times</th><th class="n">Last seen (UTC)</th></tr>$lines</table></div>
+        <div class="scroll"><table><tr><th>What happened</th><th class="n">Times</th><th class="n">Users</th><th class="n">Last seen (UTC)</th></tr>$lines</table></div>
         """
 }
 
@@ -241,7 +242,7 @@ priv fn change_dead_job(raw: str, again: bool) -> http.Response needs { sql.Db }
 
 priv fn requests(filter: sql.Query, order: sql.Query) -> Vec<RequestRow> needs { sql.Db } fails { sql.Error } {
     sql"""
-        SELECT id, to_char(at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS') AS at, method, route, status, us, db_us, query_count, queries::text AS queries, logs::text AS logs
+        SELECT id, to_char(at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS') AS at, method, route, status, us, db_us, query_count, queries::text AS queries, logs::text AS logs, user_id
         FROM hemo_requests WHERE $filter ORDER BY $order LIMIT 20
         """.query_as<RequestRow>()?
 }
@@ -256,6 +257,7 @@ priv fn request_page(id: str) -> http.Response needs { sql.Db } fails { sql.Erro
     let rows = requests(sql"id = $id", sql"id")?
     if rows.is_empty() { fail .NotFound }
     let r = rows[0].clone()
+    let user = match r.user_id { .Some(n) => html". User $n", .None => html"" }
     let queries = std.json.decode<Vec<QueryRecord>>(r.queries) ?? []
     let logs = std.json.decode<Vec<LogRecord>>(r.logs) ?? []
     let times: Map<str, u64> = Map.new()
@@ -271,7 +273,7 @@ priv fn request_page(id: str) -> http.Response needs { sql.Db } fails { sql.Erro
     let log_lines = [html"<tr><td>${l.level}</td><td><code>${l.text}</code></td></tr>" for l in logs]
     layout("${r.method} ${r.route}", html"""
         <p>Answered <strong>${r.status}</strong> in <strong>${ms(r.us)}</strong> at ${r.at} UTC. Queries took ${ms(r.db_us)}; everything else took ${ms(r.us - r.db_us)}.</p>
-        <p class="quiet">Request <code>${r.id}</code></p>$repeated
+        <p class="quiet">Request <code>${r.id}</code>${user}</p>$repeated
         <h2>Queries (${r.query_count})</h2><div class="scroll"><table>$query_lines</table></div>
         <h2>Log</h2><div class="scroll"><table>$log_lines</table></div>
         """)
@@ -306,6 +308,7 @@ priv fn issue_page(id: str) -> http.Response needs { sql.Db } fails { sql.Error 
     let releases = if i.first_release.is_empty() { html"" } else { html"<p>It began in release <code>${i.first_release}</code> and was last seen in <code>${i.last_release}</code>.</p>" }
     layout(i.title, html"""
         <p>Happened <strong>${i.count}</strong> times, first at ${i.first_seen} and last at ${i.last_seen} UTC. Reopened ${i.reopened} times.</p>
+        <p>It reached <strong>${i.users}</strong> signed-in users.</p>
         <p>Last seen in <code>${i.route}</code></p>$releases$action
         <h2>Latest requests</h2>${request_table(happened)}
         <h2>Requests kept, by day</h2><div class="scroll"><table>$day_lines</table></div>

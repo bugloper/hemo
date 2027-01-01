@@ -9,7 +9,7 @@ Status: **built** (O1 to O5, except where noted). No account or extra server is 
 | Like | In hemo | Where it runs |
 |---|---|---|
 | NestJS Observe | A dashboard at `/hemo`: routes by traffic, latency and failures, then one request with its queries and logs in order | Inside the app |
-| Sentry | Failures and logged errors grouped by cause, with count, release and latest requests; resolve, ignore, reopen; email when one is new or back. *Missing: affected users, stack traces, browser errors* | Inside the app |
+| Sentry | Failures and logged errors grouped by cause, with count, release and latest requests; resolve, ignore, reopen; email when one is new or back. signed-in users reached. *Missing: stack traces, browser errors* | Inside the app |
 | Grafana | Prometheus metrics at `/metrics`, ready-made dashboards and alert rules, and OTLP export | Your Grafana, or one that `hemo observe` starts locally |
 | Profiling | `hemo profile` for processor time (not memory); time per request split into database, waiting and your code | Your machine; the split also in production |
 
@@ -36,7 +36,7 @@ request -> hemo records route, status, time, queries, error
 
 ## Privacy and access
 
-Recorded: route, status, timing, SQL text with placeholders, error type and message, request ID. **Never recorded:** query parameters, bodies, cookies, authorisation headers, query strings.
+Recorded: route, status, timing, SQL text with placeholders, error type and message, request ID, and for a request with an error the signed-in user's number. To find that, the hash of the session or API token waits in memory until the next save. **Never recorded:** query parameters, bodies, cookies, authorisation headers, query strings.
 
 `/hemo` and `/metrics` are open in development only on this machine. In production they are off until `HEMO_OBSERVE_TOKEN` is set. It is a separate password, not an app account, so it works in apps that have no accounts.
 

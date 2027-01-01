@@ -30,6 +30,8 @@ pub struct RequestRecord {
     pub query_count: u64,
     pub queries: Vec<QueryRecord>,
     pub logs: Vec<LogRecord>,
+    /// The hash of the session or API token it came with, to look up the user later. Never exported.
+    pub who: str = "",
 }
 
 /// Whether the request failed, or the app logged an error and carried on.
@@ -73,7 +75,7 @@ pub struct Recorded { pub requests: Vec<RequestRecord>, pub routes: Vec<RouteTot
 /// Totals since the process started.
 pub struct Totals { pub routes: Vec<RouteTotals>, pub refused: u64, pub dropped: u64 }
 
-priv struct Open { priv started_ns: i64, priv db_us: u64, priv query_count: u64, priv queries: Vec<QueryRecord>, priv logs: Vec<LogRecord> }
+priv struct Open { priv who: str, priv started_ns: i64, priv db_us: u64, priv query_count: u64, priv queries: Vec<QueryRecord>, priv logs: Vec<LogRecord> }
 
 priv struct Memory {
     /// Requests in progress. A worker thread runs one request at a time, so its id names the request.
@@ -89,8 +91,8 @@ priv struct Memory {
 }
 
 pub shareable service Recorder {
-    /// A request starts on this thread.
-    fn begin()
+    /// A request starts on this thread. `who` is the hash of its session or API token, or empty.
+    fn begin(who: str)
     /// The request on this thread ran a statement.
     fn query(sql_text: str, us: u64, failed: bool)
     /// The request on this thread logged a line.
@@ -131,7 +133,8 @@ priv fn add_to(mut totals: Map<str, RouteTotals>, r: RequestRecord) {
 }
 
 priv fn Memory.finish(mut m: Memory, thread: u64, move r: RequestRecord) {
-    let Open { started_ns, db_us, query_count, queries, logs } = m.open.take_or(thread, Open { started_ns: 0, db_us: 0, query_count: 0, queries: [], logs: [] })
+    let Open { who, started_ns, db_us, query_count, queries, logs } = m.open.take_or(thread, Open { who: "", started_ns: 0, db_us: 0, query_count: 0, queries: [], logs: [] })
+    r.who = who
     r.started_ns = started_ns
     r.db_us = db_us
     r.query_count = query_count
@@ -185,9 +188,9 @@ priv fn change_open(held: std.sync.Shared<std.sync.Mutex<Memory>>, change: (mut 
     held.with_mutex(|mut m| { if m.open.index_of_opt(thread) is .Some(i) { m.open.with_value_mut(i, change) } })
 }
 
-priv fn begin_in(held: std.sync.Shared<std.sync.Mutex<Memory>>, started_ns: i64) {
+priv fn begin_in(held: std.sync.Shared<std.sync.Mutex<Memory>>, who: str, started_ns: i64) {
     let thread = std.perf.thread_id()
-    held.with_mutex(|mut m| { let _ = m.open.put(thread, Open { started_ns, db_us: 0, query_count: 0, queries: [], logs: [] }) })
+    held.with_mutex(|mut m| { let _ = m.open.put(thread, Open { who: who.clone(), started_ns, db_us: 0, query_count: 0, queries: [], logs: [] }) })
 }
 
 priv fn finish_in(held: std.sync.Shared<std.sync.Mutex<Memory>>, id: str, method: str, route: str, status: u16, us: u64) {
@@ -211,7 +214,7 @@ pub layer Recorder.Live: Recorder needs { std.sys.Clock } {
     let memory: std.sync.Shared<std.sync.Mutex<Memory>> = new_memory()
     defer close_memory(move memory)
 
-    fn begin() { begin_in(memory, std.time.wall_ns()) }
+    fn begin(who: str) { begin_in(memory, who, std.time.wall_ns()) }
     fn query(sql_text: str, us: u64, failed: bool) {
         let now = std.time.wall_ns()
         change_open(memory, |mut o| {
@@ -233,7 +236,7 @@ pub layer Recorder.Live: Recorder needs { std.sys.Clock } {
 
 /// Records nothing.
 pub layer Recorder.None: Recorder {
-    fn begin() {}
+    fn begin(_who: str) {}
     fn query(_sql_text: str, _us: u64, _failed: bool) {}
     fn note(_level: str, _text: str) {}
     fn finish(_id: str, _method: str, _route: str, _status: u16, _us: u64) {}

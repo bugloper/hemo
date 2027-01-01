@@ -3,7 +3,7 @@ namespace hemo
 test "recorder: a request keeps its queries and log lines, and nothing outside one is kept" {
     provide { std.sys.Host, Recorder.Live } {
         Recorder.query("SELECT 0", 5, false)
-        Recorder.begin()
+        Recorder.begin("digest")
         Recorder.query("SELECT 1", 30, false)
         Recorder.query("SELECT 2", 12, true)
         Recorder.note("error", "it broke")
@@ -11,7 +11,7 @@ test "recorder: a request keeps its queries and log lines, and nothing outside o
         let got = Recorder.take()
         assert got.requests.len() == 1 && got.routes.len() == 1
         let r = got.requests[0].clone()
-        assert r.db_us == 42 && r.query_count == 2 && r.queries[1].failed && r.logs[0].text == "it broke"
+        assert r.db_us == 42 && r.query_count == 2 && r.queries[1].failed && r.logs[0].text == "it broke" && r.who == "digest"
         assert got.routes[0].errors == 1 && got.routes[0].count == 1
         assert Recorder.take().requests.is_empty()
     }

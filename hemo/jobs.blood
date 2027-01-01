@@ -104,7 +104,7 @@ priv fn settle(c: Claimed, by: str, failure: Option<str>) needs { sql.Db } fails
 priv fn attempt(c: Claimed, boot_id: u64, env: Env, url: str) -> Option<str> needs { App, Database, Mail, Storage, Recorder, std.Log, std.sys.Clock } {
     if c.attempts > MAX_ATTEMPTS_OF_A_JOB { return .Some("the server stopped each time it ran this job") }
     let started = std.sys.Clock.now()
-    Recorder.begin()
+    Recorder.begin("")
     // Job ids and request numbers both count up from 1, so the top bit keeps them apart.
     let context = Context { boot_id, number: c.id.to_u64() | 0x8000_0000_0000_0000, env, url: url.clone() }
     let id = context.request_id()

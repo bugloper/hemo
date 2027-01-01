@@ -160,6 +160,39 @@ test "observe: saving twice adds up, and a process that vanished becomes an issu
     }
 }
 
+fn as_user(id: str, token: str) -> RequestRecord {
+    let r = failed(id, "/posts", "it broke")
+    r.who = if token.is_empty() { "" } else { token_digest(token) }
+    r
+}
+
+test "issues: count the signed-in users they reach, from sessions and API tokens" {
+    provide { TestPlatform } {
+        let url = test_url()?
+        provide { TestDatabase(url, []), Db } {
+            install_tables()?
+            // Without `hemo generate auth` there are no accounts.
+            save(only(as_user("a", "nobody")), "boot", "r1")?
+            sql.exec_script("CREATE TABLE users (id BIGINT PRIMARY KEY); INSERT INTO users SELECT generate_series(1, 9); $SESSION_TABLES")?
+            let (ada, old, robot) = (token_digest("ada"), token_digest("old"), token_digest("hemo_robot"))
+            let _ = sql"INSERT INTO hemo_sessions (token_digest, user_id, expires_at) VALUES ($ada, 7, now() + interval '1 day'), ($old, 8, now() - interval '1 day')".exec()?
+            let _ = sql"INSERT INTO hemo_tokens (token_digest, user_id, name, can_write) VALUES ($robot, 9, 'ci', false)".exec()?
+            save(Recorded { requests: [as_user("b", "ada"), as_user("c", "ada"), as_user("d", "hemo_robot"), as_user("e", "old"), as_user("f", "")], routes: [] }, "boot", "r1")?
+            let page = text_of(issue_page(fingerprint(as_user("b", "ada")))?)
+            assert page.contains("<strong>6</strong> times") && page.contains("<strong>2</strong> signed-in users")
+            assert text_of(request_page("b")?).contains("User 7") && !text_of(request_page("f")?).contains("User ")
+            // A request in which nothing went wrong isn't tied to anyone.
+            let fine = as_user("g", "ada")
+            fine.status = 200
+            fine.logs = []
+            save(only(fine), "boot", "r1")?
+            assert !text_of(request_page("g")?).contains("User ")
+            let _ = sql"DELETE FROM hemo_issues".exec()?
+            assert sql"SELECT count(*) FROM hemo_issue_users".scalar<i64>()? == 0
+        }
+    }
+}
+
 test "crashes: what the server found names the cause once, and isn't also reported as vanished" {
     provide { TestPlatform } {
         let url = test_url()?
@@ -199,7 +232,7 @@ test "dashboard: shows a repeated query, a failure and its request, and escapes 
 }
 
 layer Metered: Recorder {
-    fn begin() {}
+    fn begin(_who: str) {}
     fn query(_sql_text: str, _us: u64, _failed: bool) {}
     fn note(_level: str, _text: str) {}
     fn finish(_id: str, _method: str, _route: str, _status: u16, _us: u64) {}
