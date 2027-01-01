@@ -36,6 +36,7 @@ unpack() {
     chown -R root:root "$1/new" && chmod -R u=rwX,go=rX "$1/new" && chmod 755 "$1/new/app" &&
         mv "$1/new/app" "$1/new/public" "$1/" && rm -r "$1/new" "$1/archive"
 }
+check_backup_id() { [[ $1 =~ ^[0-9]{14}(-before-restore)?$ ]] || die "bad backup; see \`hemo backup list\`"; }
 check_id() { [[ $1 =~ ^[0-9]{14}-[0-9a-f]{7,40}$ ]] || die "bad release id"; }
 
 # A release runs in one of two slots, always on port 3000. On its own server a slot is a systemd
@@ -212,12 +213,50 @@ set_line() { # file, name, escaped value
     mv "$1.new" "$1"
 }
 
-latest_dump() { ls -1 /var/backups/hemo/"$app"-*.dump 2>/dev/null | sort | tail -n 1 || true; }
+# What a restore saved before replacing it isn't a backup of the app as it is now.
+latest_dump() { ls -1 /var/backups/hemo/"$app"-*.dump 2>/dev/null | grep -v -- -before-restore | sort | tail -n 1 || true; }
 
 # Runs restic with the settings from `hemo setup` and the secrets set with `--backup`.
 in_restic() {
     systemd-run --quiet --pipe --wait --collect -p EnvironmentFile="/etc/hemo/$app.backup.conf" -p EnvironmentFile="$backup_env" \
         -p Environment=HOME=/root -- restic "$@"
+}
+
+# "ID SNAPSHOT" for each backup in restic, oldest first.
+snapshots() {
+    [ -n "$RESTIC_REPOSITORY" ] && grep -q '^RESTIC_PASSWORD=' "$backup_env" || return 0
+    in_restic snapshots --json --tag "$app" | python3 -Ic '
+import json, re, sys
+for s in json.load(sys.stdin):
+    for path in s["paths"]:
+        found = re.fullmatch("/var/backups/hemo/" + sys.argv[1] + r"-(\d{14})\.dump", path)
+        if found: print(found[1], s["id"])' "$app"
+}
+dump_ids() { ls -1 /var/backups/hemo/"$app"-*.dump 2>/dev/null | sed "s|.*/$app-||; s|\.dump\$||" || true; }
+
+has_database() { [ "$(as_postgres psql -qAtXc "SELECT 1 FROM pg_database WHERE datname = '$1'" </dev/null)" = 1 ]; }
+# Puts database $1 in the place of the app's, which becomes $2. Both happen or neither does.
+swap_database() {
+    as_postgres psql -qAtX -v ON_ERROR_STOP=1 >/dev/null <<SQL
+ALTER DATABASE "$app" ALLOW_CONNECTIONS false;
+SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname IN ('$app', '$1');
+BEGIN;
+ALTER DATABASE "$app" RENAME TO "$2";
+ALTER DATABASE "$1" RENAME TO "$app";
+COMMIT;
+ALTER DATABASE "$app" ALLOW_CONNECTIONS true;
+ALTER DATABASE "$2" ALLOW_CONNECTIONS true;
+SQL
+}
+# Keeps the database that a restore replaced as a backup of its own.
+keep_replaced() {
+    local id
+    id=$(date -u +%Y%m%d%H%M%S)-before-restore
+    as_postgres pg_dump -Fc "$replaced" </dev/null > "/var/backups/hemo/$app-$id.dump.part" ||
+        die "the replaced database could not be saved as a backup. It is still there, as the database $replaced"
+    mv "/var/backups/hemo/$app-$id.dump.part" "/var/backups/hemo/$app-$id.dump"
+    as_postgres dropdb "$replaced" </dev/null
+    say "the database it replaced is saved as $id"
 }
 
 case $command in
@@ -388,7 +427,97 @@ SQL
         as_postgres psql -qAtX -F ' rows in ' -d "$check" <<'SQL'
 SELECT format('SELECT count(*), %L FROM %I.%I', relname, schemaname, relname) FROM pg_stat_user_tables ORDER BY relname \gexec
 SQL
-        touch "/var/backups/hemo/$app.tested"
+        id=${dump##*/"$app"-}
+        echo "${id%.dump} $(date -u +%FT%TZ)" >> "/var/backups/hemo/$app.tested"
+        ;;
+    backup-list)
+        . "/etc/hemo/$app.backup.conf"
+        off=$(snapshots) || { echo "hemo-release: $RESTIC_REPOSITORY can't be read, so only backups on the server are shown" >&2; off=; }
+        ids=$({ dump_ids; echo "$off" | cut -d' ' -f1; } | sed '/^$/d' | sort -u)
+        [ -n "$ids" ] || { echo "there is no backup yet"; exit 0; }
+        printf '%-30s %-10s %-8s %s\n' BACKUP SIZE COPIES "LAST PROVED TO RESTORE"
+        for id in $ids; do
+            file=/var/backups/hemo/$app-$id.dump where=
+            [ ! -e "$file" ] || where=server
+            [[ $'\n'$off != *$'\n'"$id "* ]] || where=${where:+$where,}off
+            printf '%-30s %-10s %-8s %s\n' "$id" "$([ -e "$file" ] && du -h "$file" | cut -f1 || echo -)" "$where" \
+                "$(sed -n "s/^$id //p" "/var/backups/hemo/$app.tested" 2>/dev/null | tail -n 1 | grep . || echo never)"
+        done
+        ;;
+    backup-find) # [id]: the backup that a restore would use
+        . "/etc/hemo/$app.backup.conf"
+        off=$(snapshots) || { echo "hemo-release: $RESTIC_REPOSITORY can't be read" >&2; off=; }
+        id=${1:-$({ dump_ids; echo "$off" | cut -d' ' -f1; } | { grep -E '^[0-9]{14}$' || true; } | sort | tail -n 1)}
+        [ -n "$id" ] || die "there is no backup yet"
+        check_backup_id "$id"
+        [ -e "/var/backups/hemo/$app-$id.dump" ] || [[ $'\n'$off == *$'\n'"$id "* ]] || die "there is no backup $id"
+        echo "$id"
+        ;;
+    backup-restore) # id
+        id=$1
+        check_backup_id "$id"
+        lock
+        lock_backup
+        . "/etc/hemo/$app.backup.conf"
+        work=$(mktemp -d /var/backups/hemo/restore.XXXXXX)
+        restored=${app}_restore replaced=${app}_before_restore
+        trap 'rm -rf "$work"; as_postgres dropdb --if-exists "$restored" </dev/null 2>/dev/null' EXIT
+        size=$(as_postgres psql -qAtXc "SELECT pg_database_size('$app') / 1000000" </dev/null)
+        [ "$(df --output=avail -m /var/backups/hemo | tail -n 1)" -gt $((size * 3 + 500)) ] || die "there isn't enough disk space to keep the old database beside the new one; nothing was changed"
+        # A restore that was cut off after its switch didn't get to this.
+        if has_database "$replaced"; then keep_replaced; fi
+
+        dump=/var/backups/hemo/$app-$id.dump snapshot=
+        if off=$(snapshots); then
+            snapshot=$(sed -n "s/^$id //p" <<< "$off" | tail -n 1)
+        else
+            [ -e "$dump" ] || die "$RESTIC_REPOSITORY can't be read; nothing was changed"
+            say "$RESTIC_REPOSITORY can't be read, so uploaded files are not restored"
+        fi
+        if [ -n "$snapshot" ]; then
+            say "fetching $id from $RESTIC_REPOSITORY"
+            in_restic restore "$snapshot" --quiet --target "$work" || die "the backup could not be fetched; nothing was changed"
+            dump=$work/var/backups/hemo/$app-$id.dump
+        fi
+        [ -e "$dump" ] || die "there is no backup $id"
+
+        # The app goes on serving until the backup is complete in a database of its own.
+        say "restoring $id into a new database"
+        as_postgres dropdb --if-exists "$restored" </dev/null 2>/dev/null
+        as_postgres createdb -O "$app" "$restored" </dev/null
+        as_postgres psql -qXc "REVOKE CONNECT ON DATABASE \"$restored\" FROM PUBLIC" </dev/null
+        as_postgres pg_restore --exit-on-error -d "$restored" < "$dump" || die "the backup could not be restored; nothing was changed"
+
+        # A file's name is never used twice, so adding the missing ones can't damage a newer one.
+        if [ -d "$work$files" ]; then
+            [ -d "$files" ] || install -d -o "$app" -g "$app" -m 700 "$files"
+            chown -R --reference="$files" "$work$files"
+            before=$(find "$files" -type f | wc -l)
+            cp -a --update=none "$work$files/." "$files/"
+            say "brought back $(($(find "$files" -type f | wc -l) - before)) missing uploaded files"
+        fi
+
+        slot=$(active_slot) began=$(date +%s)
+        [ -z "$slot" ] || { say "stopping the app"; stop_slot "$slot"; }
+        if ! swap_database "$restored" "$replaced"; then
+            as_postgres psql -qXc "ALTER DATABASE \"$app\" ALLOW_CONNECTIONS true" </dev/null || true
+            [ -z "$slot" ] || start_slot "$slot"
+            die "the databases could not be switched; the app has its old one"
+        fi
+        if [ -n "$slot" ]; then
+            # The backup can be older than the release's newest table.
+            if ! { migrate "$(release_on "$slot")" </dev/null && start_slot "$slot" && wait_until_ready "$slot"; }; then
+                stop_slot "$slot"
+                swap_database "$replaced" "$restored" || die "the app doesn't work with this backup, and its old database could not be put back. It is the database $replaced"
+                start_slot "$slot"
+                wait_until_ready "$slot" || die "the app doesn't work with this backup. Its old database was put back, but the app isn't ready; see its log"
+                die "the app doesn't work with this backup, so its old database was put back"
+            fi
+            say "the app was down for at most $(($(date +%s) - began)) seconds"
+        fi
+        echo "$id $(date -u +%FT%TZ)" >> "/var/backups/hemo/$app.tested"
+        say "restored $id"
+        keep_replaced
         ;;
     *) echo "unknown command $command" >&2; exit 2 ;;
 esac

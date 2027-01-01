@@ -138,6 +138,32 @@ headers=$(site -H 'Accept-Encoding: gzip' -D - -o /dev/null https://shop.localho
 "$hemo" backup run production
 "$hemo" backup check production | tee ../backup.log
 grep -q "^$written rows in posts" ../backup.log || fail "the backup is incomplete"
+
+# What was deleted comes back, and what was replaced can come back too.
+posts() { in_database 'SELECT count(*) FROM posts'; }
+in_database "INSERT INTO posts (title) VALUES ('written after the backup')" >/dev/null
+in_database "DELETE FROM posts WHERE title <> 'written after the backup'" >/dev/null
+[ -z "$hardened" ] || sudo find /var/lib/hemo/shop -type f -delete
+if echo no | "$hemo" backup restore production; then fail "a restore went on without being confirmed"; fi
+[ "$(posts)" = 1 ] || fail "a restore that wasn't confirmed changed something"
+echo production | "$hemo" backup restore production | tee ../restore.log
+[ "$(posts)" = "$written" ] || fail "the restore didn't bring the posts back"
+site https://shop.localhost/posts >/dev/null || fail "the app doesn't serve after a restore"
+site -d '{"title":"new"}' -H 'content-type: application/json' https://shop.localhost/posts >/dev/null || fail "the app can't write after a restore"
+site https://shop.localhost/uploads/1 | cmp - ../upload || fail "the uploaded file didn't come back"
+replaced=$(sed -n 's/^the database it replaced is saved as //p' ../restore.log)
+# A damaged backup leaves everything as it is.
+newest=$(sudo ls /var/backups/hemo | grep -E '^shop-[0-9]{14}.dump$' | tail -n 1)
+sudo sh -c "head -c 3000 /var/backups/hemo/$newest > /var/backups/hemo/shop-20200101000000.dump"
+if echo production | "$hemo" backup restore production 20200101000000; then fail "a damaged backup was restored"; fi
+[ "$(posts)" = $((written + 1)) ] || fail "a damaged backup changed something"
+sudo rm /var/backups/hemo/shop-20200101000000.dump
+echo production | "$hemo" backup restore production "$replaced"
+[ "$(in_database 'SELECT title FROM posts')" = "written after the backup" ] || fail "the replaced database can't be restored"
+"$hemo" backup list production | tee ../list.log
+grep -q "^$replaced .*Z$" ../list.log || fail "the list doesn't say that a backup was proved"
+[ "$(in_database "SELECT count(*) FROM pg_database WHERE datname LIKE 'shop_%'")" = 0 ] || fail "a restore left a database behind"
+echo production | "$hemo" backup restore production
 "$hemo" status production | tee ../status.log
 serving=$(sed -n "s/^serving *//p" ../status.log)
 sudo sh -c "grep -qszx 'HEMO_RELEASE=$serving' /proc/[0-9]*/environ" || fail "the app doesn't know its release"

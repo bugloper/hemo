@@ -91,7 +91,7 @@ The brief's rules, and how each is held:
 | No unverified releases | Signature check on the server | No, P3 |
 | No silent destruction | The plan is shown, and you type the environment's name | Yes |
 | No untrusted code near production credentials | Disposable runners, no secrets for outside pull requests | No, P4 |
-| No backup claims without a restore | `hemo backup check`; weekly in the hardened profile | Part: no restore command |
+| No backup claims without a restore | `hemo backup check`; weekly in the hardened profile | Yes |
 | No high-availability claims without tests | This document | Yes |
 | No certification claims | This document | Yes |
 | No invented syntax or interfaces | Checked against the compiler's own list | Yes |

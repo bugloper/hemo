@@ -81,7 +81,7 @@ fact database_trust "$(sql "SELECT count(*) FROM pg_hba_file_rules WHERE auth_me
 
 fact backup_timer "$(systemctl is-active "$timer" 2>/dev/null)"
 if [ -d /var/backups/hemo ]; then
-    newest=$(ls -1 /var/backups/hemo/"$app"-*.dump 2>/dev/null | sort | tail -n 1)
+    newest=$(ls -1 /var/backups/hemo/"$app"-*.dump 2>/dev/null | grep -v -- -before-restore | sort | tail -n 1)
     fact backup_age_hours "$([ -n "$newest" ] && echo $((($(date +%s) - $(stat -c %Y "$newest")) / 3600)) || echo none)"
     fact backups_folder "$(stat -c '%a %U' /var/backups/hemo)"
 fi

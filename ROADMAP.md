@@ -84,7 +84,7 @@ Why this order:
 | `hemo audit` | Tested. On a throwaway arm64 server, 24 settings were broken on purpose and all are found; the audit changed no file. Partly checked in CI on x64, in both modes, and used on a real shared server, port scan included |
 | Hardened profile | Tested in CI on x64, and on a local arm64 VM: from inside the app's sandbox a shell didn't start and the internet couldn't be reached, extra SSH openings were found and closed, and it switched off and on with the app running. Not tried: a rented server, or an S3 destination |
 | Creating a server on DigitalOcean: `hemo infra` | Creating, changing and destroying are tested in CI with the real provider plugin against a stand-in API. **Not tried with a real account** |
-| Restoring a backup with a command | Not started. `hemo backup check` proves that one restores |
+| Restoring a backup with a command: `backup list`, `backup restore` | Tested in CI in every mode, and live on arm64: a dropped table came back, and a destroyed server was [rebuilt from its backup](#deployment-results). Not tried: a large database, or S3 |
 | HTML pages: layout, `public/`, forms, messages, `--html` scaffolds | Tested. Checked in Chrome on macOS: a scaffolded site created, changed and deleted a record, with errors beside their fields. In CI a deployed app serves `public/` and a form. Error pages are still JSON |
 | Registry, signed releases, secrets manager, pipelines, platform dashboard | Not started; [planned](docs/PLATFORM_ARCHITECTURE.md) |
 | Several servers, managed databases, other providers | Not started |
@@ -167,6 +167,8 @@ On a local Ubuntu 24.04 VM (arm64, 2 CPUs, 1.5 GB), with 12 connections sending 
 - **Connection cut one second into a deploy:** the server finished it, and refused a second deploy meanwhile.
 - **App killed:** it answered again within 2.5 seconds. **Server rebooted:** the app came back by itself.
 - **Backup:** restored from an encrypted restic repository, and counted.
+- **Restore:** a dropped table with 500 rows and a deleted file came back. Asked every 0.1 s, the site gave two 502s, about 0.1 s in all. A backup that the app can't work with was refused, and the old database went back.
+- **A destroyed server, rebuilt on a new one in 3:18:** setup 2:25, restore 5 s, deploy 0:48. Every row and the identical file were there. The database was tiny and the tools were already downloaded, so this proves the steps, not the time for a real one.
 - **Time:** setup about 1:50, a deploy 51 seconds, with tests and a full build.
 
 Beside another site, on the same kind of VM with Docker and a shared Caddy:

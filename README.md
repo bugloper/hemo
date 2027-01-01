@@ -379,8 +379,29 @@ hemo deploy production
 | `hemo status production`, `hemo logs production -f` | Shows what is running |
 | `hemo secrets set production NAME` | Asks for a value and stores it only on the server. `hemo restart production` applies it |
 | `hemo backup run production`, `hemo backup check production` | Backs up now; restores the last backup into a temporary database to prove that it works |
+| `hemo backup list production` | Shows the backups, where each one is, and when it was last proved to restore |
+| `hemo backup restore production [BACKUP]` | Puts the database back as it was in the newest backup, or in BACKUP |
 
 **Backups stay on the server, and are lost with it, until you set `backup.destination`** and its `RESTIC_PASSWORD`. Keep that password somewhere else as well: without it the backups can't be read. Uploaded files are only in these off-server backups, not in the nightly one on the server.
+
+#### Restoring
+
+`hemo backup restore production` asks for the environment's name first. The app keeps serving while the backup goes into a database of its own, then stops for some seconds to switch. If the app doesn't start with the backup, the old database goes back.
+
+- **What was written since the backup disappears from the app.** It is saved first as a backup ending in `-before-restore`, which you can restore too. That copy is only on the server, for as long as other backups.
+- **Revoked access comes back.** Sessions, passwords and API tokens are as they were then. If you restore because of a break-in, change them again.
+- **Waiting jobs run again,** so an email can be sent twice.
+- **Uploaded files** that are missing come back, if `backup.destination` is set. None are deleted.
+
+**To rebuild a lost server,** put the new address into `infra/production.toml`, then:
+
+```sh
+hemo setup production
+hemo secrets set production RESTIC_PASSWORD --backup    # and any access keys
+hemo backup restore production
+hemo secrets set production NAME                        # the app's own secrets: they aren't in the backup
+hemo deploy production
+```
 
 The first run downloads Ansible and Zig into `~/.hemo/tools`, about 520 MB. x64 servers need a processor with AVX2 (most since 2013).
 

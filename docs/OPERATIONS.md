@@ -50,8 +50,8 @@ Not backed up: secrets, `infra/.state` and its passphrase, `RESTIC_PASSWORD`. Ke
 |---|---|
 | A bad release | `hemo rollback ENV` |
 | A wrong secret | Set it again; the old value is gone |
-| Data deleted by mistake | By hand: restore last night's dump with `pg_restore`. Planned: `hemo backup restore` |
-| The server is gone | New server, `hemo setup`, set the secrets, deploy, then restore the database by hand. **Never rehearsed as a whole** |
+| Data deleted by mistake | `hemo backup restore`. What was written since the backup is saved as another one |
+| The server is gone | New server, `hemo setup`, `hemo backup restore`, set the secrets, deploy: [steps](../README.md#restoring). Rehearsed once, with a tiny database, in 3 min 18 s |
 | Your laptop is gone | Another SSH key that is already on the server, or the provider's console |
 
 The order of work follows from this table: restoring is the first thing to build.

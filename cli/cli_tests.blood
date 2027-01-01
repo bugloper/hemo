@@ -168,6 +168,10 @@ test "server commands: words go to the server as they are, after its own options
     assert std.text.join(remote(shared, ["status"]), " ").ends_with("-p 22 root@h sudo hemo-release shop status")
 }
 
+test "a backup's name says when it was made" {
+    assert when("20270101120305") == "2027-01-01 12:03:05" && when("20270101120305-before-restore") == "2027-01-01 12:03:05"
+}
+
 test "programs: their output is captured, and a failure is an error" {
     provide { std.sys.SystemProcess, std.sys.Stdio.Null } {
         assert capture(["echo", " one two "])? == "one two"

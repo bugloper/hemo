@@ -57,8 +57,8 @@ Status: **"now" exists; P1 to P7 are planned, accepted on 2027-01-01 and not bui
 | Command | | |
 |---|---|---|
 | `backup run`, `backup check` | now | `check` restores into a temporary database |
-| `backup list ENV` | P1 | With the date each was last proved to restore |
-| `backup restore ENV [ID]` | P1 | Saves the current database first, then asks for the environment's name |
+| `backup list ENV` | now | With the date each was last proved to restore |
+| `backup restore ENV [BACKUP]` | now | Asks for the environment's name, and saves the database it replaces |
 | `recovery kit` | P2 | What you need offline to start again |
 | `recovery test ENV` | P5 | Rebuilds on a fresh server and reports how long it took |
 

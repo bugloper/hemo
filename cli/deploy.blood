@@ -334,6 +334,32 @@ pub fn deploy(environment: str) -> u8 needs { std.sys.Clock, std.sys.Env, std.sy
     0
 }
 
+/// Puts the database back as it was in a backup: the newest one, or `id`.
+pub fn restore(environment: str, id: str) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Refused, std.sys.IoError, std.Malformed } {
+    if !id.is_empty() && !is_plain(id, "-") { fail Refused { why: "`$id` isn't a backup; see `hemo backup list $environment`" } }
+    let t = reach(environment)?
+    let ask: Vec<str> = ["backup-find"]
+    if !id.is_empty() { ask.push(id.clone()) }
+    let found = capture(remote(t, ask))?
+    std.sys.Stdio.write_out("""
+        This puts the database of ${t.app} on ${t.host} back as it was at ${when(found)} UTC, backup $found.
+          - Everything written since then disappears from the app. It is saved first, as a backup that
+            you can restore too. That copy is only on the server.
+          - Sessions, passwords and API tokens are also as they were then, even ones revoked since.
+          - Jobs that were waiting then run again, so an email can be sent twice.
+          - Uploaded files that are missing come back, if they were backed up. None are deleted.
+          - The app is down for some seconds at the end.
+        """)?
+    confirm(environment)?
+    program(remote(t, ["backup-restore", found]))
+}
+
+/// The time in a backup's name, `20270101120000`, for people.
+pub fn when(id: str) -> str {
+    if id.len() < 14 { return id.clone() }
+    "${id[0..4]}-${id[4..6]}-${id[6..8]} ${id[8..10]}:${id[10..12]}:${id[12..14]}"
+}
+
 /// Commands that only pass on to `hemo-release`.
 pub fn on_server(environment: str, args: [str], terminal: bool = false) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Refused, std.sys.IoError, std.Malformed } {
     program(remote(reach(environment)?, args, terminal))

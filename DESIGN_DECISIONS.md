@@ -136,3 +136,9 @@ Made while adding pages, not reviewed:
 86. **Browsers ask each time whether a file changed.** It costs a request, but nobody sees an old stylesheet after a deploy. Names with a fingerprint could be kept for good; that needs a build step.
 87. **The message after a redirect is in an unsigned cookie.** It is only shown, and escaped.
 88. **A release with `public/` is an archive, made by `git archive`.** So it holds what was committed and nothing else. The server unpacks it as a user who may do nothing, and refuses links.
+
+Made while adding `hemo backup restore`, not reviewed:
+
+89. **A restore goes into a new database, and the two then swap names.** The app is down for the swap and not for the whole restore, and going back is another swap.
+90. **The replaced database becomes a backup.** Restoring the wrong one is then a mistake you can undo.
+91. **Uploaded files are only added.** Their names are never used twice, so a missing file can come back without harm, and deleting extra ones would risk data to save some space.
