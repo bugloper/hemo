@@ -43,6 +43,10 @@ if [ -r "$env" ]; then
     fact secrets_folder "$(stat -c '%a %U' /etc/hemo)"
     fact observe_token_length "$(sed -n 's/^HEMO_OBSERVE_TOKEN="\(.*\)"$/\1/p' "$env" | awk '{ n = length($0) } END { print n + 0 }')"
 fi
+fact ssh_from_anywhere "$(has ufw && { ufw show added | grep -qE "^ufw (allow|limit) (OpenSSH|$(sshd -T 2>/dev/null | awk '$1 == "port" { print $2 }' | paste -sd'|'))(/tcp)?( |\$)" && echo yes || echo no; })"
+fact audit_log "$(systemctl is-active auditd 2>/dev/null) $(auditctl -l 2>/dev/null | grep -c 'hemo')"
+fact backup_destination "$(grep -q '^RESTIC_REPOSITORY=.' "/etc/hemo/$app.backup.conf" 2>/dev/null && grep -q '^RESTIC_PASSWORD=' "/etc/hemo/$app.backup.env" && echo set || echo none)"
+fact restore_tested_hours "$([ -e "/var/backups/hemo/$app.tested" ] && echo $((($(date +%s) - $(stat -c %Y "/var/backups/hemo/$app.tested")) / 3600)) || echo never)"
 fact release_tool "$(sha256sum /usr/local/sbin/hemo-release 2>/dev/null | cut -d' ' -f1)"
 [ ! -e "/srv/$app" ] || fact writable_programs "$(find "/srv/$app" /usr/local/sbin/hemo-release \( -not -user root -o -perm /022 \) -not -type l 2>/dev/null | head -3; echo .)"
 
@@ -63,6 +67,8 @@ if [ "$shared" = yes ]; then
 else
     if [ -n "$slot" ]; then
         fact app_runs "$(systemctl is-active "$app@$slot")"
+        fact app_programs "$(systemctl show "$app@$slot" -P NoExecPaths)."
+        fact app_outbound "deny=$(systemctl show "$app@$slot" -P IPAddressDeny) allow=$(systemctl show "$app@$slot" -P IPAddressAllow)"
         fact app_limits "$(systemctl show "$app@$slot" -p User -p NoNewPrivileges -p ProtectSystem -p CapabilityBoundingSet -p MemoryDenyWriteExecute)"
     fi
     fact caddy_runs "$(systemctl is-active caddy)"

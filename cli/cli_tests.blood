@@ -153,3 +153,22 @@ test "programs: their output is captured, and a failure is an error" {
         assert (try { let _ = capture(["false"])?; false } catch { Refused { .. } => true, _ => false })
     }
 }
+
+test "the hardened profile needs everything that makes it one" {
+    let base = "app = \"shop\"\n[server]\nhost = \"h\"\n[web]\ndomain = \"d.com\"\n"
+    let backup = "[backup]\ndestination = \"s3:host/bucket\"\n"
+    let security = "[security]\nprofile = \"hardened\"\nssh_from = \"198.51.100.7/32, 2001:db8::/32\"\nhost_key = \"SHA256:ab+/c\"\n"
+    let t = parse_target("$base$backup$security", "f")?
+    assert ssh_sources(t) == "198.51.100.7/32,2001:db8::/32"
+    let bad: Vec<str> = [
+        "$base$security",
+        "$base$backup${security.replace("SHA256:", "")}",
+        "$base$backup${security.replace("198.51.100.7/32, 2001:db8::/32", "")}",
+        "$base$backup${security.replace("198.51.100.7/32", "me; reboot")}",
+        "$base$backup${security.replace("hardened", "harder")}",
+        "$base$backup${security.replace("hardened", "standard")}",
+        "$base$backup${security}outbound = \"mail.example.com and\"\n",
+        "$base$security[shared]\nuser = \"root\"\ncaddy = \"c\"\nnetwork = \"n\"\nsites = \"/s\"\n",
+    ]
+    for text in bad { assert (try parse_target(text, "f")) is .Err(_) }
+}

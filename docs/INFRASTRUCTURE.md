@@ -274,7 +274,7 @@ my_app@green.service  127.0.0.1:3002
 
 ## Security policies
 
-**Built as `hemo audit`,** in a simpler form than below: the checks are one function in `cli/audit.blood`, there is one level instead of Standard and Hardened, and `scan` and `report` are part of the same command. Nothing in the Hardened column is built. The original design:
+**Built as `hemo audit`,** in a simpler form than below: the checks are one function in `cli/audit.blood`, there is one level instead of Standard and Hardened, and `scan` and `report` are part of the same command. The Hardened column is built, except for the AppArmor profile, fewer packages, and an outbound list for the whole server: only the app is limited. The original design:
 
 ```blood
 pub struct Policy {
@@ -341,7 +341,7 @@ A provider is called *supported* only after its cloud test has passed. Until the
 | **I0. Ground work** | Linux build; hemo's tests on Linux; `/ready` checks the database | All tests pass on Ubuntu 24.04 x64 |
 | **I1. Deploy to your own server (MVP)** | Config for `provider = "server"`, Ansible roles, Caddy HTTPS, same-server Postgres with a nightly off-server dump, secrets, `deploy`, `rollback`, `status`, `logs` | On a fresh VM: deploy under load loses no request; a broken release never receives traffic; rollback works; a dump restores |
 | **I2. OpenTofu and DigitalOcean** | Provider contract, `infra *`, encrypted state, DNS, `hemo setup` | An empty account to a working HTTPS site, then destroyed, with no manual step |
-| **I3. Security** | Audit, reports, drift (`setup --check`). *Missing: the hardened profile* | **Passed:** each deliberately broken setting is found |
+| **I3. Security** | Audit, reports, drift (`setup --check`). The hardened profile, except AppArmor | **Passed:** each deliberately broken setting is found |
 | **I4. More providers** | Hetzner, then AWS. Azure, GCP, Vultr, Linode and Proxmox on demand | Cloud test for each |
 | **I5. Operations** | Managed databases through PgBouncer, metrics, alerts, restore tests, secret managers | A lost server is rebuilt from backup within the stated time |
 | **I6. Several servers** | Load balancer, rolling release | One server is killed under load and the site stays up |

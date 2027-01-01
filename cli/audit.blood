@@ -35,7 +35,7 @@ priv fn is_root_only(v: str) -> bool { v == "600 root" || v == "700 root" || v =
 priv const SETUP: str = "run `hemo setup` again"
 
 /// Every check for one server. `tool` is the SHA-256 of the release tool this hemo would install.
-priv fn judge(facts: Map<str, str>, shared: bool, tool: str) -> Vec<Finding> {
+priv fn judge(facts: Map<str, str>, shared: bool, tool: str, hardened: bool = false) -> Vec<Finding> {
     let a = Audit { facts: facts.clone(), found: [] }
     let owner = "change it in /etc/ssh/sshd_config.d; keep a second session open while you do"
 
@@ -97,6 +97,14 @@ priv fn judge(facts: Map<str, str>, shared: bool, tool: str) -> Vec<Finding> {
     a.check("backups.timer", "Backups run every night", "backup_timer", is_active, SETUP)
     a.check("backups.recent", "The last backup is less than 26 hours old", "backup_age_hours", |v| (v.parse_u64() ?? 999) < 26, "run `hemo backup run`, and see why the nightly one stopped")
     a.check("backups.folder", "Only root can read the backups", "backups_folder", is_root_only, "chmod 700 /var/backups/hemo")
+    if hardened {
+        a.check("hardened.ssh", "SSH isn't open to every address", "ssh_from_anywhere", is_no, SETUP)
+        a.check("hardened.programs", "The app can't start other programs", "app_programs", |v| v == "/.", SETUP)
+        a.check("hardened.outbound", "The app can't connect to just any address", "app_outbound", |v| has_closed_exits(v), "take 0.0.0.0/0 out of security.outbound, and $SETUP")
+        a.check("hardened.record", "Changes to secrets, programs and logins are recorded", "audit_log", |v| v.starts_with("active ") && !v.ends_with(" 0"), SETUP)
+        a.check("hardened.offsite", "Backups also go to another place, encrypted", "backup_destination", |v| v == "set", "hemo secrets set ENV RESTIC_PASSWORD --backup")
+        a.check("hardened.restore", "A backup was restored in the last 8 days", "restore_tested_hours", |v| (v.parse_u64() ?? 999) < 192, "run `hemo backup check`, and see why the weekly test stopped")
+    }
     move a.found
 }
 
@@ -108,6 +116,12 @@ priv fn only_expected(ports: str, ssh: str) -> bool {
 priv fn only_loopback(addresses: str) -> bool {
     for a in addresses.split(" ") { if !a.starts_with("127.") && !a.starts_with("[::1]") { return false } }
     true
+}
+
+/// Every address is denied, and no exception allows them all again.
+priv fn has_closed_exits(v: str) -> bool {
+    let allowed = v.split(" allow=").get_cloned(1) ?? "0.0.0.0/0"
+    v.starts_with("deny=") && v.contains("0.0.0.0/0 ") && v.contains("::/0") && !allowed.contains("/0")
 }
 
 priv fn has_sandbox(v: str) -> bool {
@@ -144,7 +158,7 @@ priv const NOT_CHECKED: [str; 7] = [
     "who holds the SSH keys, and your accounts at the domain and server providers",
     "whether backups restore: run `hemo backup check`",
     "whether someone is already inside: an intruder with root can fake every answer here",
-    "outgoing connections, which nothing restricts",
+    "outgoing connections, which only the hardened profile restricts, and only for the app",
     "IPv6 from the outside, and ports other than the 16 it tried",
 ]
 
@@ -181,7 +195,7 @@ priv fn describe_audit(all: [Finding], t: Target, ports: [str], markdown: bool) 
 
 /// Reads and judges. Returns 1 if anything needs fixing or couldn't be checked.
 pub fn audit(environment: str, markdown: bool) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Refused, std.sys.IoError, std.Malformed } {
-    let t = open_target(environment)?
+    let t = reach(environment)?
     let root = checkout()?
     let shared = !t.caddy.is_empty()
     // The script travels as input, so nothing is written on the server.
@@ -193,7 +207,7 @@ pub fn audit(environment: str, markdown: bool) -> u8 needs { std.sys.Fs, std.sys
     let tool = std.text.to_hex(std.crypto.sha256(std.sys.Fs.read(std.path.join(root, "deploy/hemo-release"))?).to_vec())
     let facts = parse_facts("$inside\n$outside")
     if facts.lookup("finished") is .None { fail Refused { why: "the server's answer was cut short; nothing was changed" } }
-    let all = judge(facts, shared, tool)
+    let all = judge(facts, shared, tool, t.profile == "hardened")
     accept(mut all, t.accept)?
     std.sys.Stdio.write_out(describe_audit(all, t, other_ports(facts), markdown))?
     if count(all, .Fail) + count(all, .Unknown) == 0 { 0 } else { 1 }

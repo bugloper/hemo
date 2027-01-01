@@ -763,6 +763,13 @@ priv const SERVER: str = """
     # destination = "s3:s3.amazonaws.com/my-backups"
     keep_days = 14
 
+    # Stricter, and easier to lock yourself out of: read "The hardened profile" in hemo's README first.
+    # [security]
+    # profile = "hardened"
+    # ssh_from = "198.51.100.7/32"  # who may connect to SSH
+    # host_key = "SHA256:..."       # the server's fingerprint, from its console
+    # outbound = ""                 # networks the app may connect to, such as your mail server's
+
     # Only for a server that already serves other sites from Docker, behind one Caddy container.
     # [shared]
     # user = "root"                 # who logs in

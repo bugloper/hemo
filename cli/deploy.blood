@@ -49,9 +49,21 @@ pub struct Target {
     /// A domain whose DNS the provider hosts. Empty creates no record.
     @config.Config(key: "cloud.dns_zone")
     pub dns_zone: str = "",
+    /// `standard` or `hardened`. The rest of [security] is for the hardened profile.
+    @config.Config(key: "security.profile")
+    pub profile: str = "standard",
+    /// Networks that may use SSH, separated by commas.
+    @config.Config(key: "security.ssh_from")
+    pub hardened_ssh_from: str = "",
+    /// The server's SSH fingerprint, `SHA256:...`, from its console.
+    @config.Config(key: "security.host_key")
+    pub host_key: str = "",
+    /// Networks the app may connect to, besides its own server.
+    @config.Config(key: "security.outbound")
+    pub outbound: str = "",
 }
 
-priv const TARGET_KEYS: [str; 17] = ["app", "server.host", "server.ssh_port", "web.domain", "backup.destination", "backup.keep_days", "shared.user", "shared.caddy", "shared.network", "shared.sites", "audit.accept", "cloud.provider", "cloud.region", "cloud.size", "cloud.ssh_from", "cloud.ssh_key", "cloud.dns_zone"]
+priv const TARGET_KEYS: [str; 21] = ["app", "server.host", "server.ssh_port", "web.domain", "backup.destination", "backup.keep_days", "shared.user", "shared.caddy", "shared.network", "shared.sites", "audit.accept", "cloud.provider", "cloud.region", "cloud.size", "cloud.ssh_from", "cloud.ssh_key", "cloud.dns_zone", "security.profile", "security.ssh_from", "security.host_key", "security.outbound"]
 
 /// Whether `text` starts with a letter or digit and has only those and `extra` characters. These
 /// values reach other programs, so nothing that could mean something to a shell gets through.
@@ -67,6 +79,18 @@ priv fn is_plain(text: str, extra: str) -> bool {
     !first
 }
 
+/// Addresses with a size, such as `198.51.100.7/32, 2001:db8::/32`. Names don't work: they can change.
+priv fn is_network_list(text: str) -> bool {
+    for n in text.split(",") {
+        if n.trim().split("/").len() != 2 { return false }
+        for c in n.trim().chars() { if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || c == '.' || c == ':' || c == '/') { return false } }
+    }
+    true
+}
+
+/// A server that hemo created has its networks in [cloud] already.
+priv fn ssh_sources(t: Target) -> str { if t.hardened_ssh_from.is_empty() { t.ssh_from.replace(" ", "") } else { t.hardened_ssh_from.replace(" ", "") } }
+
 /// Parses and checks one environment's file.
 pub fn parse_target(text: str, path: str) -> Target fails { Refused } {
     let snapshot = config.parse_toml_config(text, path) catch { e => fail Refused { why: "$e" } }
@@ -79,9 +103,20 @@ pub fn parse_target(text: str, path: str) -> Target fails { Refused } {
         for v in [target.provider.clone(), target.place.clone(), target.size.clone()] {
             if !is_plain(v, "-") { fail Refused { why: "$path: [cloud] needs a provider, region and size" } }
         }
-        if !is_plain(target.ssh_from.replace(" ", "").replace(":", ""), "./,") { fail Refused { why: "$path: cloud.ssh_from must be the networks that may use SSH, such as your own address and /32" } }
+        if !is_network_list(target.ssh_from) { fail Refused { why: "$path: cloud.ssh_from must be the networks that may use SSH, such as your own address and /32" } }
         if !target.dns_zone.is_empty() && !is_plain(target.dns_zone, ".-") { fail Refused { why: "$path: cloud.dns_zone must be a domain" } }
         if target.ssh_port != 22 || !target.caddy.is_empty() { fail Refused { why: "$path: [cloud] doesn't work with server.ssh_port or [shared]" } }
+    }
+    if target.profile == "hardened" {
+        if !target.caddy.is_empty() { fail Refused { why: "$path: the hardened profile doesn't work with [shared], where the server isn't hemo's to change" } }
+        if !is_network_list(ssh_sources(target)) { fail Refused { why: "$path: security.ssh_from must be the networks that may use SSH, such as your own address and /32" } }
+        if !target.outbound.is_empty() && !is_network_list(target.outbound) { fail Refused { why: "$path: security.outbound must be networks such as 203.0.113.0/24, separated by commas" } }
+        if !target.host_key.starts_with("SHA256:") || !is_plain(target.host_key, ":+/") { fail Refused { why: "$path: security.host_key must be the server's fingerprint. In the server's console, run: ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub" } }
+        if target.destination.is_empty() { fail Refused { why: "$path: the hardened profile needs backup.destination, so that losing the server doesn't lose the data" } }
+    } else if target.profile != "standard" {
+        fail Refused { why: "$path: security.profile must be standard or hardened" }
+    } else {
+        for k in ["security.ssh_from", "security.host_key", "security.outbound"] { if snapshot.contains(k) { fail Refused { why: "$path: $k does nothing unless security.profile is hardened" } } }
     }
     if !(target.host.is_empty() && !target.provider.is_empty()) && !is_plain(target.host, ".-") { fail Refused { why: "$path: server.host must be an IPv4 address or a host name" } }
     if !is_plain(target.domain, ".-") { fail Refused { why: "$path: web.domain must be a domain, without https://" } }
@@ -112,6 +147,15 @@ priv fn read_target(environment: str) -> Target needs { std.sys.Fs } fails { Ref
 priv fn open_target(environment: str) -> Target needs { std.sys.Fs } fails { Refused, std.sys.IoError, std.Malformed } {
     let t = read_target(environment)?
     if t.host.is_empty() { fail Refused { why: "there is no server yet; create it with: hemo infra apply $environment" } }
+    t
+}
+
+/// The same, once the server has proven to be the one with `security.host_key`.
+priv fn reach(environment: str) -> Target needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Refused, std.sys.IoError, std.Malformed } {
+    let t = open_target(environment)?
+    if !t.host_key.is_empty() {
+        must(["sh", std.path.join(checkout()?, "scripts/known-host.sh"), t.host.clone(), "${t.ssh_port}", "$STATE/known_hosts", t.host_key.clone()], "nothing was changed")?
+    }
     t
 }
 
@@ -192,9 +236,23 @@ priv fn own_changes(t: Target, first_user: str) -> str {
       - turns off SSH passwords and root login, and closes all ports except SSH, 80 and 443
       - installs Caddy, Postgres and restic, and turns on automatic security updates
       - creates the database `${t.app}`, and backs it up every night ${if t.destination.is_empty() { "ON THE SAME SERVER ONLY" } else { "to ${t.destination}" }}
-      - serves https://${t.domain}
+      - serves https://${t.domain}${if t.profile == "hardened" { hardened_changes(t) } else { "" }}
 
     Anyone who holds one of those SSH keys controls the server.
+    """.trim_end()
+}
+
+priv fn hardened_changes(t: Target) -> str {
+    """
+
+
+    The hardened profile also:
+
+      - allows SSH only from ${ssh_sources(t)}. IF YOUR ADDRESS CHANGES, YOU ARE LOCKED OUT until
+        you use the server's console
+      - stops the app from starting programs, and from connecting to anything but ${if t.outbound.is_empty() { "this server: no mail, S3 or other services" } else { "this server and ${t.outbound}" }}
+      - records changes to secrets, programs and logins in the system's audit log
+      - restores the last backup into a temporary database every week
     """.trim_end()
 }
 
@@ -213,7 +271,7 @@ priv fn shared_changes(t: Target) -> str {
 }
 
 pub fn setup(environment: str, first_user: str, check: bool) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Refused, std.sys.IoError, std.Malformed } {
-    let t = open_target(environment)?
+    let t = reach(environment)?
     if !is_plain(first_user, "_-") { fail Refused { why: "`$first_user` can't be a user name" } }
     let shared = !t.caddy.is_empty()
     if !check {
@@ -227,7 +285,7 @@ pub fn setup(environment: str, first_user: str, check: bool) -> u8 needs { std.s
     }
     let home = tools("install-ansible.sh")?
     let playbook = if shared { "deploy/shared.yml" } else { "deploy/server.yml" }
-    let extra = if shared { "user=${t.user} caddy=${t.caddy} network=${t.network} sites=${t.sites}" } else { "destination=${t.destination} first_user=$first_user" }
+    let extra = if shared { "user=${t.user} caddy=${t.caddy} network=${t.network} sites=${t.sites}" } else { "destination=${t.destination} first_user=$first_user profile=${t.profile} ssh_from=${ssh_sources(t)} outbound=${t.outbound.replace(" ", "")}" }
     let argv: Vec<str> = [
         "env", "ANSIBLE_SSH_ARGS=${std.text.join(ssh_options(), " ")}", "ANSIBLE_NOCOWS=1", "ANSIBLE_PYTHON_INTERPRETER=/usr/bin/python3",
         "$home/bin/ansible-playbook", "-i", "${t.host},", std.path.join(checkout()?, playbook), "--diff",
@@ -239,7 +297,7 @@ pub fn setup(environment: str, first_user: str, check: bool) -> u8 needs { std.s
 
 /// Tests, builds and sends the last commit, then lets the server switch to it.
 pub fn deploy(environment: str) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Refused, std.sys.IoError, std.Malformed } {
-    let t = open_target(environment)?
+    let t = reach(environment)?
     if !capture(["git", "status", "--porcelain"])?.is_empty() { fail Refused { why: "commit your changes first, so that a release can be traced to a commit" } }
     let commit = capture(["git", "rev-parse", "--short=12", "HEAD"])?
     let system = capture(remote(t, ["system"]))?
@@ -271,5 +329,5 @@ pub fn deploy(environment: str) -> u8 needs { std.sys.Clock, std.sys.Env, std.sy
 
 /// Commands that only pass on to `hemo-release`.
 pub fn on_server(environment: str, args: [str], terminal: bool = false) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Refused, std.sys.IoError, std.Malformed } {
-    program(remote(open_target(environment)?, args, terminal))
+    program(remote(reach(environment)?, args, terminal))
 }

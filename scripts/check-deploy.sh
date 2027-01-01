@@ -3,11 +3,13 @@
 # machine's firewall, SSH settings and packages, so it only runs in CI.
 # Needs bin/hemo, Ubuntu 24.04, and a user that can use sudo.
 # With `shared`, the machine already serves another site from Docker, which must not notice.
+# With `hardened`, it uses that security profile.
 set -euo pipefail
 [ "${GITHUB_ACTIONS:-}" = true ] || { echo "check-deploy: only for CI, because it reconfigures the machine" >&2; exit 1; }
 root="$(cd "$(dirname "$0")/.." && pwd)"
 hemo="$root/bin/hemo"
-shared=${1:-}
+shared= hardened=
+case ${1:-} in shared) shared=yes ;; hardened) hardened=yes ;; esac
 fail() { echo "check-deploy: $*" >&2; sudo journalctl -n 60 --no-pager >&2; exit 1; }
 
 mkdir -p ~/.ssh
@@ -65,10 +67,17 @@ rm app/controllers/uploads_tests.blood
 if [ -n "$shared" ]; then
     printf '[shared]\nuser = "root"\ncaddy = "caddy"\nnetwork = "edge"\nsites = "/opt/proxy/sites"\n' >> infra/production.toml
 fi
+if [ -n "$hardened" ]; then
+    sed -i 's|^# destination = .*|destination = "local:/var/backups/restic"|' infra/production.toml
+    printf '[security]\nprofile = "hardened"\nssh_from = "127.0.0.1/32"\nhost_key = "%s"\n' \
+        "$(sudo ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub | cut -d' ' -f2)" >> infra/production.toml
+fi
 before=$(neighbour)
 echo yes | "$hemo" setup production $([ -n "$shared" ] || echo "--as $login")
 "$hemo" setup production --check | tee ../again.log
 grep -q 'changed=0 .*failed=0' ../again.log || fail "running setup again would change something"
+
+if [ -n "$hardened" ]; then openssl rand -hex 24 | "$hemo" secrets set production RESTIC_PASSWORD --backup; fi
 
 # The app's tests need a Postgres of their own.
 if [ -n "$shared" ]; then sudo systemctl start postgresql; fi
@@ -113,6 +122,7 @@ expect="ssh.passwords ssh.keyboard ssh.root firewall database.private app.runnin
     dashboard.password database.role database.trust web.running web.redirect backups.timer backups.recent backups.folder"
 [ -z "$shared" ] || expect="database.private app.private app.running app.sandbox app.programs app.tool secrets.file secrets.folder
     dashboard.password database.role database.trust web.running web.redirect backups.timer backups.recent backups.folder"
+[ -z "$hardened" ] || expect="$expect hardened.ssh hardened.programs hardened.outbound hardened.record hardened.offsite hardened.restore"
 passed=$(sed -n '/^Passed:/,/^Not checked:/p' ../audit.log)
 for id in $expect; do [[ $passed == *"[$id]"* ]] || fail "the audit doesn't pass $id"; done
 sudo chmod 644 /etc/hemo/shop.env

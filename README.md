@@ -350,6 +350,29 @@ accept = "updates.restart, ssh.match"
 
 `hemo setup production --check` shows which of hemo's own settings somebody has changed.
 
+### The hardened profile
+
+For a server of its own, this is stricter, and easier to lock yourself out of. Add it to `infra/production.toml` and run `hemo setup production` again:
+
+```toml
+[security]
+profile = "hardened"
+ssh_from = "198.51.100.7/32"    # who may connect to SSH; your own address
+host_key = "SHA256:..."         # from the server's console: ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
+outbound = ""                   # networks the app may connect to, such as "203.0.113.0/24"
+```
+
+It also needs `backup.destination` and its `RESTIC_PASSWORD`. It adds:
+
+- **SSH only from `ssh_from`.** Setup refuses a list that leaves you out. If your address changes later, you need the server's console.
+- **The app can't connect to anything but its own server** and `outbound`. That stops mail, S3, Sentry and Grafana until you add their networks. Names don't work, because the system filters by address. Other programs on the server aren't limited.
+- **The app can't start other programs,** such as a shell.
+- **A log of changes** to secrets, programs and logins: `sudo ausearch -k hemo -i` on the server. It's kept on that server, so someone with full control can erase it.
+- **A restored backup every week,** in a temporary database. `hemo audit` fails if none worked in 8 days; nothing emails you.
+- **A check of the server's fingerprint** before anything logs in.
+
+To go back, remove the section and run setup again.
+
 ### Beside other sites
 
 If a server already serves sites from Docker behind one Caddy container, hemo can add an app without taking the server over. Add this to `infra/production.toml` before `hemo setup`:

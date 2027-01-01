@@ -1,5 +1,6 @@
 # Sets up one Ubuntu 24.04 server for one hemo app. Running it again changes nothing.
-# `hemo setup` runs it and passes: app, domain, keep_days, destination, first_user.
+# `hemo setup` runs it and passes: app, domain, keep_days, destination, first_user, profile, and for the hardened
+# profile ssh_from and outbound.
 
 - name: Create the login hemo uses
   hosts: all
@@ -24,6 +25,25 @@
       ansible.builtin.assert:
         that: others.matched == 0
         fail_msg: "this server already runs another app"
+    - name: Check that the networks for SSH include this connection
+      become: false
+      ansible.builtin.command:
+        argv:
+          - python3
+          - -c
+          - |
+            import ipaddress, os, sys
+            networks = [ipaddress.ip_network(n) for n in sys.argv[1].split(",")]
+            me = ipaddress.ip_address(os.environ["SSH_CONNECTION"].split()[0])
+            me = getattr(me, "ipv4_mapped", None) or me
+            if not any(me in n for n in networks if n.version == me.version):
+                sys.exit(f"this connection comes from {me}, which security.ssh_from doesn't include, so you would lock yourself out")
+            for n in networks: print(n.network_address if n.prefixlen == n.max_prefixlen else n)
+          - "{{ ssh_from }}"
+      register: networks
+      changed_when: false
+      check_mode: false
+      when: profile == "hardened"
     - name: Create the hemo user
       ansible.builtin.user:
         name: hemo
@@ -78,8 +98,8 @@
     - name: Install packages
       ansible.builtin.apt:
         name: [caddy, curl, postgresql, restic, ufw, unattended-upgrades]
+        # Always: a list from before Caddy's packages were added would give Ubuntu's old Caddy.
         update_cache: true
-        cache_valid_time: 3600
         install_recommends: false
     - name: Run Postgres
       ansible.builtin.systemd_service:
@@ -120,9 +140,27 @@
       check_mode: false
     - name: Open only SSH and web ports
       ansible.builtin.command: "ufw allow {{ item }}"
-      loop: "{{ ssh_ports.stdout_lines | map('regex_replace', '$', '/tcp') | list + ['80/tcp', '443/tcp', '443/udp'] }}"
+      loop: "{{ (ssh_ports.stdout_lines | map('regex_replace', '$', '/tcp') | list if profile != 'hardened' else []) + ['80/tcp', '443/tcp', '443/udp'] }}"
       register: rule
       changed_when: "'existing' not in rule.stdout"
+    - name: Open SSH only to the networks in security.ssh_from
+      ansible.builtin.command: "ufw allow from {{ item.1 }} to any port {{ item.0 }} proto tcp"
+      loop: "{{ ssh_ports.stdout_lines | product(networks.stdout_lines) | list }}"
+      register: rule
+      changed_when: "'existing' not in rule.stdout"
+      when: profile == "hardened"
+    - name: Read the firewall's rules
+      ansible.builtin.command: ufw show added
+      register: rules
+      changed_when: false
+      check_mode: false
+    - name: Close SSH to every other network
+      ansible.builtin.command: "ufw delete {{ item | regex_replace('^ufw ', '') | regex_replace(' comment .*$', '') }}"
+      loop: "{{ rules.stdout_lines }}"
+      when:
+        - profile == "hardened"
+        - item is match('ufw (allow|limit) (from \\S+ to any port )?(OpenSSH|' + (ssh_ports.stdout_lines | join('|')) + ')(/tcp| |$)')
+        - (item | regex_search('from (\\S+)', '\\1') | default([''], true) | first) not in networks.stdout_lines
     - name: Read the firewall state
       ansible.builtin.command: ufw status verbose
       register: firewall
@@ -176,6 +214,8 @@
         - { src: app.service, dest: "{{ app }}@.service" }
         - { src: backup.service, dest: "{{ app }}-backup.service" }
         - { src: backup.timer, dest: "{{ app }}-backup.timer" }
+        - { src: restore-test.service, dest: "{{ app }}-restore-test.service" }
+        - { src: restore-test.timer, dest: "{{ app }}-restore-test.timer" }
       register: units
     - name: Read the new descriptions
       ansible.builtin.systemd_service:
@@ -186,6 +226,47 @@
         name: "{{ app }}-backup.timer"
         enabled: true
         state: started
+
+    - name: Test the backup every week
+      ansible.builtin.systemd_service:
+        name: "{{ app }}-restore-test.timer"
+        enabled: "{{ profile == 'hardened' }}"
+        state: "{{ 'started' if profile == 'hardened' else 'stopped' }}"
+    - name: Look for a running app
+      ansible.builtin.stat:
+        path: "/srv/{{ app }}/active"
+      register: active
+    - name: Restart the app inside its new limits, without losing requests
+      ansible.builtin.command: "hemo-release {{ app }} restart"
+      when: active.stat.exists and units.results[0].changed
+      changed_when: true
+
+    - name: Install the system's audit log
+      ansible.builtin.apt:
+        name: auditd
+        install_recommends: false
+      when: profile == "hardened"
+    - name: Look for the audit log
+      ansible.builtin.stat:
+        path: /etc/audit/rules.d
+      register: auditd
+    - name: Record changes to secrets, programs and logins
+      ansible.builtin.template:
+        src: audit.rules
+        dest: /etc/audit/rules.d/hemo.rules
+        mode: "0640"
+      register: recorded
+      when: profile == "hardened"
+    - name: Stop recording them
+      ansible.builtin.file:
+        path: /etc/audit/rules.d/hemo.rules
+        state: absent
+      register: forgotten
+      when: profile != "hardened" and auditd.stat.exists
+    - name: Use the recording rules
+      ansible.builtin.command: augenrules --load
+      when: recorded.changed or forgotten.changed
+      changed_when: true
 
     - name: Choose the first address
       ansible.builtin.copy:

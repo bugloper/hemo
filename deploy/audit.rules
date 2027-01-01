@@ -1,0 +1,14 @@
+# Written by `hemo setup`. Read the log with: ausearch -k hemo -i
+# Changes to secrets, programs, logins and the web server:
+-w /etc/hemo -p wa -k hemo
+-w /usr/local/sbin/hemo-release -p wa -k hemo
+-w /srv/{{ app }}/releases -p wa -k hemo
+-w /etc/systemd/system -p wa -k hemo
+-w /etc/caddy -p wa -k hemo
+-w /etc/ssh -p wa -k hemo
+-w /home/hemo/.ssh -p wa -k hemo
+-w /etc/passwd -p wa -k hemo
+-w /etc/shadow -p wa -k hemo
+-w /etc/sudoers.d -p wa -k hemo
+# Any program the app tries to start:
+-a always,exit -F arch=b64 -S execve -S execveat -F uid={{ app }} -k hemo-app

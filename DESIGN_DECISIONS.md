@@ -101,3 +101,8 @@ Made while adding `hemo infra`:
 63. **`apply` applies only the plan it has just shown,** after you type the environment's name. A saved plan could be out of date.
 64. **OpenTofu itself refuses to delete the server,** through `prevent_destroy`, except for `hemo infra destroy`. A check in hemo would have to understand every provider's plans.
 65. **The server's address goes into `infra/ENV.toml`,** so that everyone with the repository can deploy, not only whoever has the state.
+
+Made while adding the hardened profile:
+
+66. **The app's outgoing connections are limited by address, in systemd.** A list of names would need a proxy that every library has to use.
+67. **No AppArmor profile.** systemd's sandbox already covers files, programs, system calls and the network, and a second list of the same rules would drift from it.

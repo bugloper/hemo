@@ -38,3 +38,6 @@
 - **Fixed:** in a new app's `.env.example`, `OTEL_SERVICE_NAME` had the app's name in it, so Grafana didn't get the name. In an app you already have, correct that line in `.env`.
 - `hemo infra plan`, `apply` and `destroy` create a server on DigitalOcean with OpenTofu, and `hemo generate server ENV --cloud digitalocean DOMAIN`. Not yet tried with a real account.
 - **Fixed:** a scheduled job could run twice when the app's clock was slightly behind the database's.
+- `[security] profile = "hardened"`: SSH from named networks only, an app that can't start programs or connect out, a log of changes, and a weekly restore test. `hemo audit` checks it.
+- `hemo setup` restarts a running app, without losing requests, when its limits change.
+- **Fixed:** `hemo setup` installed Ubuntu's old Caddy, which can't serve an app, if the server's package list was less than an hour old. The first deploy then failed.

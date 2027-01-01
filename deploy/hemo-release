@@ -353,6 +353,7 @@ SQL
         as_postgres psql -qAtX -F ' rows in ' -d "$check" <<'SQL'
 SELECT format('SELECT count(*), %L FROM %I.%I', relname, schemaname, relname) FROM pg_stat_user_tables ORDER BY relname \gexec
 SQL
+        touch "/var/backups/hemo/$app.tested"
         ;;
     *) echo "unknown command $command" >&2; exit 2 ;;
 esac

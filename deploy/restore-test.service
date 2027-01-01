@@ -1,0 +1,7 @@
+[Unit]
+Description=Prove that the last backup of {{ app }} restores
+After=postgresql.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/hemo-release {{ app }} backup-check

@@ -43,6 +43,19 @@ RestrictSUIDSGID=yes
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
 UMask=0077
+{% if profile == 'hardened' %}
+
+# It can't start any other program, such as a shell.
+NoExecPaths=/
+ExecPaths=/srv/{{ app }} /usr/lib
+# It can't connect to anything but this server and the networks in security.outbound.
+IPAddressDeny=any
+IPAddressAllow=localhost {{ outbound | replace(',', ' ') }}
+SystemCallFilter=~@resources @privileged @setuid @chown @keyring @memlock
+SystemCallErrorNumber=EPERM
+PrivateUsers=yes
+ProcSubset=pid
+{% endif %}
 
 [Install]
 WantedBy=multi-user.target

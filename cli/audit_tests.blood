@@ -55,6 +55,15 @@ const SHARED: str = """
     caddy_runs=running
     """
 
+const HARDENED: str = """
+    ssh_from_anywhere=no
+    app_programs=/.
+    app_outbound=deny=0.0.0.0/0 ::/0 allow=127.0.0.0/8 ::1/128 203.0.113.0/24
+    audit_log=active 11
+    backup_destination=set
+    restore_tested_hours=100
+    """
+
 fn verdict_of(all: [Finding], id: str) -> str {
     for f in all { if f.id == id { return match f.verdict { .Pass => "pass", .Fail => "fail", .Unknown => "unknown", .Accepted => "accepted" } } }
     "missing"
@@ -137,4 +146,32 @@ test "audit: accepted failures stay in the report, and a made-up id is refused" 
         assert text.contains("updates.restart") && text.contains("Not checked") && text.contains("1 need fixing, 0 unknown, 1 accepted")
     }
     assert (try { accept(mut all, "clok")?; false } catch { Refused { why } => why.contains("clok") })
+}
+
+test "audit: the hardened profile adds checks, and each finds what it's for" {
+    let text = "$COMMON\n$OWN\n$HARDENED\n"
+    let good = judge(parse_facts(text), false, "abc", true)
+    assert count(good, .Pass) == good.len() && good.len() == judge(parse_facts(text), false, "abc").len() + 6
+    for line in HARDENED.lines() {
+        let name = line.split("=").get_cloned(0) ?? ""
+        if name.is_empty() { continue }
+        let without = judge(parse_facts(text.replace("$line\n", "")), false, "abc", true)
+        assert count(without, .Unknown) == 1 && count(without, .Fail) == 0
+    }
+    let broken: Vec<(str, str, str)> = [
+        ("ssh_from_anywhere=no", "ssh_from_anywhere=yes", "hardened.ssh"),
+        ("app_programs=/.", "app_programs=.", "hardened.programs"),
+        ("app_outbound=deny=0.0.0.0/0 ::/0", "app_outbound=deny=", "hardened.outbound"),
+        ("203.0.113.0/24", "0.0.0.0/0", "hardened.outbound"),
+        ("203.0.113.0/24", "::/0", "hardened.outbound"),
+        ("active 11", "active 0", "hardened.record"),
+        ("active 11", "inactive 11", "hardened.record"),
+        ("backup_destination=set", "backup_destination=none", "hardened.offsite"),
+        ("restore_tested_hours=100", "restore_tested_hours=never", "hardened.restore"),
+        ("restore_tested_hours=100", "restore_tested_hours=192", "hardened.restore"),
+    ]
+    for b in broken {
+        let all = judge(parse_facts(text.replace(b.0, b.1)), false, "abc", true)
+        assert verdict_of(all, b.2) == "fail" && count(all, .Fail) == 1
+    }
 }
