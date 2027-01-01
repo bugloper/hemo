@@ -27,6 +27,27 @@ test "new writes an app and vendors the framework without its tests" {
     }
 }
 
+test "update replaces the app's copy of hemo, and only that" {
+    provide { std.sys.MemFs } {
+        seed()?
+        std.sys.write_text("fw/app.blood", "one")?
+        std.sys.write_text("fw/gone.blood", "old")?
+        let _ = new_app("blog", "fw")?
+        std.sys.Fs.make_dir_all("vendor/hemo")?
+        for f in ["package.blood", "app.blood", "gone.blood"] { std.sys.write_text("vendor/hemo/$f", std.sys.Fs.read_text("blog/vendor/hemo/$f")?)? }
+        assert update_app("fw")?.is_empty()
+        std.sys.write_text("fw/app.blood", "two")?
+        std.sys.write_text("fw/new.blood", "new")?
+        std.sys.Fs.remove("fw/gone.blood")?
+        let changed = update_app("fw")?
+        changed.sort()
+        assert changed == ["create  vendor/hemo/new.blood", "remove  vendor/hemo/gone.blood", "update  vendor/hemo/app.blood"]
+        assert std.sys.Fs.read_text("vendor/hemo/app.blood")? == "two" && !std.sys.Fs.exists("vendor/hemo/gone.blood")? && !std.sys.Fs.exists("vendor/hemo/hemo_tests.blood")?
+        std.sys.Fs.remove_tree("vendor")?
+        assert (try { update_app("fw")?; false } catch { Refused { .. } => true, _ => false })
+    }
+}
+
 test "new leaves nothing behind when the framework can't be read, and skips hidden files" {
     provide { std.sys.MemFs } {
         seed()?

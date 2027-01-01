@@ -15,3 +15,9 @@ Run both, one after the other: two `blood` commands in the same project cancel e
 - Claims about speed need a measurement against plain `http`.
 - Update the status table in `ROADMAP.md`. A feature without an automated test is not "Tested".
 - Record choices that are expensive to reverse in `DESIGN_DECISIONS.md`.
+
+## Releasing
+
+1. Set the version in `cli/main.blood`, `cli/package.blood`, `hemo/package.blood`, `hemo/export.blood` (twice) and the two `git` commands in `README.md`.
+2. Give the version a heading in `CHANGELOG.md`, with what an existing app must do.
+3. When CI has passed on `main`, tag that commit `vX.Y.Z` and publish the release with the changelog's text.

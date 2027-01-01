@@ -7,6 +7,7 @@ priv const USAGE: str = """
 usage: hemo <command>
 
   new PATH                    create an app
+  update                      give this app the version of hemo that this command came with
   generate controller NAME    add a controller and mount it
   generate scaffold NAME FIELDS...
                               add a model and a controller to manage it
@@ -85,6 +86,16 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs,
             "new" if args.len() == 2 => {
                 report(new_app(args[1], framework_dir()?)?)?
                 std.sys.Stdio.write_out("\nnext: cd ${args[1]} && blood pkg lock && hemo test && hemo server\n")?
+                0
+            }
+            "update" if args.len() == 1 => {
+                // So that the old copy, and any change made to it, can be brought back.
+                if capture(["git", "ls-files", "--", "vendor/hemo/package.blood"])?.is_empty() || !capture(["git", "status", "--porcelain", "--", "vendor/hemo"])?.is_empty() {
+                    fail Refused { why: "commit vendor/hemo to git first, so that you can see what the update changes and undo it" }
+                }
+                let changed = update_app(framework_dir()?)?
+                for c in changed { std.sys.Stdio.write_out("  $c\n")? }
+                std.sys.Stdio.write_out(if changed.is_empty() { "already at hemo $VERSION\n" } else { "\nnext: blood pkg lock && hemo db migrate && hemo test\n" })?
                 0
             }
             "generate" | "g" if args.len() == 3 && args[1] == "controller" => { report(new_controller(args[2])?)?; 0 }

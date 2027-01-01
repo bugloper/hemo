@@ -23,6 +23,11 @@ blood pkg lock
 "$hemo" generate scaffold Post title:str 'body:str?'
 "$hemo" generate auth
 blood check --all-errors
+# An app with an older hemo gets this one back.
+git init -q . && echo "// older" >> vendor/hemo/app.blood && echo "// gone" > vendor/hemo/gone.blood
+git add -A && git -c user.name=ci -c user.email=ci@example.com commit -qm "an older hemo"
+"$hemo" update
+[ ! -e vendor/hemo/gone.blood ] && cmp vendor/hemo/app.blood "$(dirname "$hemo")/../hemo/app.blood"
 "$hemo" db create
 "$hemo" db migrate
 "$hemo" test

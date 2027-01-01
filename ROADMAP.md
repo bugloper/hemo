@@ -30,6 +30,7 @@ The order is Identity, then observability steps O1 to O3, then deployment, then 
 | `/ready` waits for the database | Tested; good, missing and unreachable databases checked live |
 | Refusing event-loop routes at boot | Tested |
 | In-memory test client | Tested |
+| `hemo update` | Tested, also in CI, and used to bring an app from an earlier version up to date |
 | `hemo new`, `hemo generate controller` | Tested; output compiled and run by hand |
 | Worker pool, 503 when full, body limit, graceful shutdown | Checked live only |
 | `hemo server`, `hemo routes`, `hemo test` | Checked live only |

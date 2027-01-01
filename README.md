@@ -11,7 +11,7 @@ You need Blood v0.0.28 and Postgres.
 First build the `hemo` command, once, in your copy of this repository:
 
 ```sh
-git clone https://github.com/bugloper/hemo && cd hemo
+git clone --branch v0.1.0 https://github.com/bugloper/hemo && cd hemo
 blood build cli -o bin/hemo
 export PATH="$PWD/bin:$PATH"       # add this to your shell's settings, with the full path
 ```
@@ -30,6 +30,18 @@ hemo server                        # http://127.0.0.1:3000/posts
 ```
 
 `hemo new` copies the framework into the app, so the binary must stay in this checkout's `bin/`.
+
+### Updating
+
+Each app has its own copy of hemo in `vendor/hemo`. To move an app to a newer version, first read the [changelog](CHANGELOG.md), then:
+
+```sh
+cd hemo && git fetch --tags && git checkout v0.2.0 && blood build cli -o bin/hemo   # the version you want
+cd ../blog && hemo update
+blood pkg lock && hemo db migrate && hemo test
+```
+
+`hemo update` replaces only `vendor/hemo`. It first asks you to commit that folder, so git can show what changed and bring it back.
 
 ## Controllers
 
