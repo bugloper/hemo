@@ -295,35 +295,23 @@ pub fn setup(environment: str, first_user: str, check: bool) -> u8 needs { std.s
     program(argv)
 }
 
-/// Tests, builds and sends the last commit with its `public/` folder, then lets the server switch to it.
-pub fn deploy(environment: str) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Refused, std.sys.IoError, std.Malformed } {
+/// Sends a release and lets the server switch to it: `release`, or a new one of the last commit.
+pub fn deploy(environment: str, release: str = "") -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Refused, std.sys.IoError, std.Malformed } {
     let t = reach(environment)?
-    if !capture(["git", "status", "--porcelain"])?.is_empty() { fail Refused { why: "commit your changes first, so that a release can be traced to a commit" } }
-    let commit = capture(["git", "rev-parse", "--short=12", "HEAD"])?
     let system = capture(remote(t, ["system"]))?
-    let arch = match system { "arm64" => "aarch64", "x64" => "x86_64", _ => fail Refused { why: "the server said `$system` instead of its processor type" } }
-    must(["blood", "test"], "the tests failed; nothing was changed on the server")?
+    let made = if release.is_empty() { build_release(system)? } else { find_release(release, system)? }
+    let id = made.id.clone()
+    std.sys.Stdio.write_out("release $id, sha256 ${made.sum}\n")?
+    // In hex, because a name can have characters that mean something to a shell.
+    let by = std.text.to_hex(std.bytes.of_str(capture(["git", "config", "--default", "unknown", "--get", "user.name"])?))
 
-    let clang = "${tools("install-linux-builder.sh")?}/zig/bin/$arch-unknown-linux-gnu-clang"
-    let built = "$STATE/${t.app}-linux-$system"
-    must(["env", "BLOOD_CC=$clang", "blood", "build", "--release", "--target", "linux-$system", "-o", built.clone()], "the build failed; nothing was changed on the server")?
-    // What is in the commit, and nothing else that lies in public/.
-    if !capture(["git", "ls-files", "--", "public"])?.is_empty() {
-        let program_file = "$STATE/app"
-        std.sys.Fs.rename(built, program_file)?
-        built = "$STATE/${t.app}-linux-$system.tar"
-        must(["git", "archive", "--format=tar", "--add-file=$program_file", "-o", built.clone(), "HEAD", "public"], "packing the release failed; nothing was changed on the server")?
-    }
-    let sum = std.text.to_hex(std.crypto.sha256(std.sys.Fs.read(built)?).to_vec())
-
-    let id = "${timestamp()}-$commit"
     let upload = "upload-$id"
     let folder = if t.user == "root" { "/root" } else { "/home/${t.user}" }
     let copy: Vec<str> = ["scp", "-q"]
     for o in ssh_options() { copy.push(o.clone()) }
-    for a in ["-P", "${t.ssh_port}", built.clone(), "${t.user}@${t.host}:$upload"] { copy.push(a.clone()) }
+    for a in ["-P", "${t.ssh_port}", made.file.clone(), "${t.user}@${t.host}:$upload"] { copy.push(a.clone()) }
     must(copy, "the upload failed; the previous release is still serving")?
-    let code = program(remote(t, ["deploy", id.clone(), sum, "$folder/$upload"]))
+    let code = program(remote(t, ["deploy", id.clone(), made.sum.clone(), "$folder/$upload", by]))
     if code != 0 { return code }
 
     if program(["curl", "-fsS", "-m", "15", "-o", "/dev/null", "https://${t.domain}/up"]) == 0 {

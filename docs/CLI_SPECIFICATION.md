@@ -17,7 +17,7 @@ Status: **"now" exists; P1 to P7 are planned, accepted on 2027-01-01 and not bui
 |---|---|---|
 | `new`, `update`, `generate ...`, `db ...`, `server`, `routes`, `test`, `profile`, `observe` | now | |
 | `dev` | F | The server, restarted when a file changes |
-| `build` | P1 | Makes a release and prints its digest. Changes nothing else |
+| `build arm64\|x64` | now | Makes a release and prints its digest. Changes nothing else |
 | `ci` | P4 | Everything a pipeline checks: tests, formatting, secrets, vulnerabilities |
 
 ## Releases
@@ -25,9 +25,9 @@ Status: **"now" exists; P1 to P7 are planned, accepted on 2027-01-01 and not bui
 | Command | | |
 |---|---|---|
 | `deploy ENV` | now | Builds and deploys the last commit |
-| `deploy ENV --release ID` | P1 | Deploys one that exists, such as what staging runs |
+| `deploy ENV --release ID` | now | Deploys one that exists, such as what staging runs |
 | `rollback`, `restart`, `status`, `logs` | now | |
-| `releases ENV` | P1 | What was deployed, when, by whom, from which commit |
+| `releases ENV` | now | What was deployed, when, by whom, from which commit |
 | `push` | P3 | Stores a release in the registry. `deploy` does it for you |
 | `registry list`, `clean`, `keys` | P3 | |
 

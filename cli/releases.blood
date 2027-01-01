@@ -1,0 +1,65 @@
+/// Releases on this machine. One is built once, and every server gets the same file.
+namespace hemo_cli
+
+/// Each release has a folder here, with the program for one type of processor and its SHA-256.
+priv const RELEASES: str = "infra/.state/releases"
+priv const KEPT_RELEASES: u64 = 10
+
+/// A release's file and the SHA-256 it had when it was built.
+pub struct Built { pub id: str, pub file: str, pub sum: str }
+
+/// Tests and builds the last commit with its `public/` folder, for a server whose processor is `system`.
+pub fn build_release(system: str) -> Built needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    let arch = match system { "arm64" => "aarch64", "x64" => "x86_64", _ => fail Refused { why: "a server's processor is arm64 or x64, not `$system`" } }
+    if !capture(["git", "status", "--porcelain"])?.is_empty() { fail Refused { why: "commit your changes first, so that a release can be traced to a commit" } }
+    let commit = capture(["git", "rev-parse", "--short=12", "HEAD"])?
+    must(["blood", "test"], "the tests failed; nothing was released")?
+
+    std.sys.Fs.make_dir_all(RELEASES)?
+    let clang = "${tools("install-linux-builder.sh")?}/zig/bin/$arch-unknown-linux-gnu-clang"
+    let made = "$STATE/app"
+    must(["env", "BLOOD_CC=$clang", "blood", "build", "--release", "--target", "linux-$system", "-o", made.clone()], "the build failed; nothing was released")?
+    // What is in the commit, and nothing else that lies in public/.
+    if !capture(["git", "ls-files", "--", "public"])?.is_empty() {
+        let archive = "$STATE/app.tar"
+        must(["git", "archive", "--format=tar", "--add-file=$made", "-o", archive.clone(), "HEAD", "public"], "packing the release failed; nothing was released")?
+        made = archive
+    }
+
+    let id = "${timestamp()}-$commit"
+    let folder = "$RELEASES/$id"
+    std.sys.Fs.make_dir_all(folder)?
+    std.sys.write_text("$folder/$system.sha256", sum_of(made)?)?
+    std.sys.Fs.rename(made, "$folder/$system")?
+    forget_old_releases()?
+    find_release(id, system)?
+}
+
+/// The release `id`, if it was built here for `system` and is still the same file.
+pub fn find_release(id: str, system: str) -> Built needs { std.sys.Fs } fails { Refused, std.sys.IoError } {
+    let folder = "$RELEASES/$id"
+    if !is_plain(id, "-") || !std.sys.Fs.exists(folder)? { fail Refused { why: "the release `$id` isn't on this machine. Only the one that built it has it, and keeps the last $KEPT_RELEASES" } }
+    let file = "$folder/$system"
+    if !std.sys.Fs.exists(file)? { fail Refused { why: "$id wasn't built for this server's processor, $system" } }
+    let sum = (std.sys.Fs.read_text("$folder/$system.sha256") catch { _ => fail Refused { why: "$id has lost its SHA-256, so it can't be checked; build again" } }).trim()
+    if sum_of(file)? != sum { fail Refused { why: "$file has changed since it was built; nothing was deployed" } }
+    Built { id: id.clone(), file, sum }
+}
+
+priv fn sum_of(file: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } { std.text.to_hex(std.crypto.sha256(std.sys.Fs.read(file)?).to_vec()) }
+
+/// Names start with the time, so the newest sort last.
+pub fn forget_old_releases() needs { std.sys.Fs } fails { std.sys.IoError } {
+    let names: Vec<str> = []
+    for e in std.sys.Fs.list(RELEASES)? { names.push(e.name.clone()) }
+    names.sort()
+    let extra = if names.len() > KEPT_RELEASES { names.len() - KEPT_RELEASES } else { 0 }
+    for i in 0..extra { std.sys.Fs.remove_tree("$RELEASES/${names[i]}")? }
+}
+
+/// `hemo build`
+pub fn build(system: str) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    let made = build_release(system)?
+    std.sys.Stdio.write_out("release  ${made.id}\nsha256   ${made.sum}\n\nnext: hemo deploy ENV --release ${made.id}\n")?
+    0
+}

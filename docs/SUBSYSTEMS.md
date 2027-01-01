@@ -8,7 +8,7 @@ What each part owns, what it may not do, and how far it is. **Done** means built
 | **Configuration** | Reading and checking `infra/ENV.toml` | - | Accept a secret's value | Done for today's fields | P1 |
 | **Provision** | Servers, networks, DNS, buckets | OpenTofu | Configure the inside of a server | DigitalOcean, without a real account | P5 |
 | **Configure** | Packages, users, firewall, services | Ansible | Decide what a release is | Done for one server | - |
-| **Release** | Build, store, verify, switch, roll back | Zig, Syft, Grype, Cosign | Deploy what it can't verify | Part: no signing, scanning or digest | P1, P3 |
+| **Release** | Build, store, verify, switch, roll back | Zig, Syft, Grype, Cosign | Deploy what it can't verify | Part: has a digest and a history; no signing or scanning | P1, P3 |
 | **Secrets** | Values, versions, who may read them | SOPS with age; OpenBao | Print, log or export a value | Part: set and list | P2 |
 | **Registry** | Release artifacts and images | zot or Harbor | Be needed by a running app | No | P3 |
 | **Pipeline** | When a release is made and who approves it | Your Git host's CI; Woodpecker | Give untrusted code a secret | No | P4 |
@@ -24,10 +24,9 @@ What each part owns, what it may not do, and how far it is. **Done** means built
 
 1. **Secrets have no history.** A wrong `secrets set` overwrites the old value for good.
 2. **A release isn't verified on the server** beyond arriving over SSH, and nobody is told about known holes in its packages.
-3. **Staging and production are built separately,** so what you tested isn't exactly what you ship.
-4. **Nothing watches the server itself:** a full disk or an expiring certificate raises no alert.
-5. **One person, one key.** Access is whoever has an SSH key for the `hemo` user, who can do everything.
-6. **Pages can't update by themselves,** and errors such as 404 are JSON in a browser.
+3. **Nothing watches the server itself:** a full disk or an expiring certificate raises no alert.
+4. **One person, one key.** Access is whoever has an SSH key for the `hemo` user, who can do everything.
+5. **Pages can't update by themselves,** and errors such as 404 are JSON in a browser.
 
 ## Boundaries inside the code
 

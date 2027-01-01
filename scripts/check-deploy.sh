@@ -132,6 +132,23 @@ cat ../load.log
 written=$(sed -n 's/^written //p' ../load.log)
 [ "$(in_database 'SELECT count(*) FROM posts')" = "$written" ] || fail "writes were lost"
 
+# A release that was built before is deployed as it is, and the server says so.
+processor=x64; [ "$(uname -m)" = x86_64 ] || processor=arm64
+"$hemo" build "$processor" | tee ../build.log
+release=$(sed -n 's/^release  //p' ../build.log) sum=$(sed -n 's/^sha256   //p' ../build.log) built=infra/.state/releases
+"$hemo" deploy production --release "$release"
+"$hemo" status production | grep "^sha256  *$sum\$" || fail "the server runs something else than what was built"
+site https://shop.localhost/posts >/dev/null || fail "the built release doesn't serve"
+"$hemo" releases production | tee ../releases.log
+tail -n 1 ../releases.log | grep "$release *deploy *${sum:0:12} " || fail "the deploy isn't in the history"
+grep -q ' rollback ' ../releases.log || fail "the rollback isn't in the history"
+# A file that changed is refused here, and by the server if this machine doesn't notice.
+echo changed >> "$built/$release/$processor"
+if "$hemo" deploy production --release "$release"; then fail "a changed release was deployed"; fi
+sha256sum "$built/$release/$processor" | cut -d' ' -f1 > "$built/$release/$processor.sha256"
+if "$hemo" deploy production --release "$release"; then fail "the server took another file for the same release"; fi
+"$hemo" status production | grep "^sha256  *$sum\$" || fail "a refused release changed what is serving"
+
 headers=$(site -H 'Accept-Encoding: gzip' -D - -o /dev/null https://shop.localhost/posts)
 [[ ${headers,,} == *"content-encoding: gzip"* ]] || fail "pages aren't compressed"
 

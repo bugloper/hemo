@@ -376,11 +376,30 @@ hemo deploy production
 | Command | Does |
 |---|---|
 | `hemo rollback production` | Goes back to the previous release. Migrations are not undone |
+| `hemo releases production` | Shows the last 20 times something was deployed: when, which release, how and by whom |
 | `hemo status production`, `hemo logs production -f` | Shows what is running |
 | `hemo secrets set production NAME` | Asks for a value and stores it only on the server. `hemo restart production` applies it |
 | `hemo backup run production`, `hemo backup check production` | Backs up now; restores the last backup into a temporary database to prove that it works |
 | `hemo backup list production` | Shows the backups, where each one is, and when it was last proved to restore |
 | `hemo backup restore production [BACKUP]` | Puts the database back as it was in the newest backup, or in BACKUP |
+
+#### The same release in staging and production
+
+`hemo deploy` builds again each time. To run in production exactly what you tested, name the release:
+
+```sh
+hemo deploy staging                              # prints the release's name
+hemo deploy production --release 20270102093000-1a2b3c4d5e6f
+```
+
+Nothing is built or tested the second time. hemo compares the file's SHA-256 with the one from when it was built, and so does the server when it arrives. `hemo status` shows it for what is running, so you can compare two servers.
+
+- **Only the computer that built a release has it,** and keeps the last 10.
+- **Both servers need the same type of processor,** arm64 or x64.
+- **Settings and secrets aren't in a release,** so each server uses its own.
+- **The name in `hemo releases` is what git says on the sender's computer.** It helps a team find out who to ask, and proves nothing.
+
+`hemo build x64` makes a release without deploying it.
 
 **Backups stay on the server, and are lost with it, until you set `backup.destination`** and its `RESTIC_PASSWORD`. Keep that password somewhere else as well: without it the backups can't be read. Uploaded files are only in these off-server backups, not in the nightly one on the server.
 

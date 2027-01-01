@@ -142,3 +142,9 @@ Made while adding `hemo backup restore`, not reviewed:
 89. **A restore goes into a new database, and the two then swap names.** The app is down for the swap and not for the whole restore, and going back is another swap.
 90. **The replaced database becomes a backup.** Restoring the wrong one is then a mistake you can undo.
 91. **Uploaded files are only added.** Their names are never used twice, so a missing file can come back without harm, and deleting extra ones would risk data to save some space.
+
+Made while adding `hemo deploy --release`, not reviewed:
+
+92. **A release stays on the computer that built it until there is a registry** (P3). Copying it from staging would let whoever controls staging decide what production runs.
+93. **Promoting neither builds nor runs the tests again.** They ran when the release was built, and the code in the folder may be newer.
+94. **`hemo build` asks for the processor** and doesn't guess, because the wrong one only fails once it's on a server.

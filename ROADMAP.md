@@ -80,6 +80,7 @@ Why this order:
 | Export to Sentry | The format is tested against a stand-in server. **Not tried with Sentry itself,** which needs an account |
 | `hemo profile` | Checked live on macOS and Linux, arm64: a planted slow function is named. Reading both formats is tested |
 | Deploying to your own server: `setup`, `deploy`, `rollback`, `status`, `logs`, `secrets`, `backup` | Tested on Ubuntu 24.04, arm64 in a local VM and x64 in CI. Not tried: a rented server, a public certificate in this mode, S3 backups |
+| One release for staging and production: `build`, `deploy --release`, `releases` | Tested, and [tried live](#deployment-results) with two arm64 servers. In CI on x64 with one server |
 | Deploying beside other sites (`[shared]`) | Tested in CI on x64 and in a local arm64 VM, and used on a real server with a public certificate |
 | `hemo audit` | Tested. On a throwaway arm64 server, 24 settings were broken on purpose and all are found; the audit changed no file. Partly checked in CI on x64, in both modes, and used on a real shared server, port scan included |
 | Hardened profile | Tested in CI on x64, and on a local arm64 VM: from inside the app's sandbox a shell didn't start and the internet couldn't be reached, extra SSH openings were found and closed, and it switched off and on with the app running. Not tried: a rented server, or an S3 destination |
@@ -169,6 +170,7 @@ On a local Ubuntu 24.04 VM (arm64, 2 CPUs, 1.5 GB), with 12 connections sending 
 - **Backup:** restored from an encrypted restic repository, and counted.
 - **Restore:** a dropped table with 500 rows and a deleted file came back. Asked every 0.1 s, the site gave two 502s, about 0.1 s in all. A backup that the app can't work with was refused, and the old database went back.
 - **A destroyed server, rebuilt on a new one in 3:18:** setup 2:25, restore 5 s, deploy 0:48. Every row and the identical file were there. The database was tiny and the tools were already downloaded, so this proves the steps, not the time for a real one.
+- **One release on two servers:** after it was deployed to staging and another commit was made, `deploy production --release` sent staging's file in 2 seconds. The running programs had the same SHA-256. A changed file was refused on the laptop, and by the server when the laptop's record was changed as well.
 - **Time:** setup about 1:50, a deploy 51 seconds, with tests and a full build.
 
 Beside another site, on the same kind of VM with Docker and a shared Caddy:

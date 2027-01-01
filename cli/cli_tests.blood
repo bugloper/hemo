@@ -172,6 +172,33 @@ test "a backup's name says when it was made" {
     assert when("20270101120305") == "2027-01-01 12:03:05" && when("20270101120305-before-restore") == "2027-01-01 12:03:05"
 }
 
+fn why_not(id: str, system: str) -> str needs { std.sys.Fs } {
+    try { let _ = find_release(id, system)?; "" } catch { Refused { why } => why.clone(), std.sys.IoError { .. } => "io" }
+}
+
+test "releases: only the file that was built is deployed, and the last ten are kept" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("infra/.state/releases/20270101000000-abc1234")?
+        std.sys.write_text("infra/.state/releases/20270101000000-abc1234/x64", "abc")?
+        assert why_not("20270101000000-abc1234", "x64").contains("lost its SHA-256")
+        std.sys.write_text("infra/.state/releases/20270101000000-abc1234/x64.sha256", "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")?
+        assert find_release("20270101000000-abc1234", "x64")?.file == "infra/.state/releases/20270101000000-abc1234/x64"
+        assert why_not("20270101000000-abc1234", "arm64").contains("wasn't built for")
+        assert why_not("20270101000001-abc1234", "x64").contains("isn't on this machine")
+        assert why_not("../releases", "x64").contains("isn't on this machine")
+        std.sys.write_text("infra/.state/releases/20270101000000-abc1234/x64", "abd")?
+        assert why_not("20270101000000-abc1234", "x64").contains("has changed")
+
+        for i in 10..20 {
+            std.sys.Fs.make_dir_all("infra/.state/releases/202701010000$i-abc1234")?
+            std.sys.write_text("infra/.state/releases/202701010000$i-abc1234/x64", "abc")?
+        }
+        forget_old_releases()?
+        assert why_not("20270101000000-abc1234", "x64").contains("isn't on this machine")
+        assert std.sys.Fs.list("infra/.state/releases")?.len() == 10
+    }
+}
+
 test "programs: their output is captured, and a failure is an error" {
     provide { std.sys.SystemProcess, std.sys.Stdio.Null } {
         assert capture(["echo", " one two "])? == "one two"

@@ -73,7 +73,7 @@ Beside it, tied to the same digest: the list of what's inside (SBOM), the scan r
 | Start in the idle slot, wait for `/ready` | Stop the new one; the old keeps serving |
 | Switch Caddy, drain the old release, record it | Warn |
 
-Steps in between exist today without signing, scanning or digests. Staging and production then get the **same** artifact: promotion never rebuilds.
+Steps in between exist today without signing, scanning or a registry. Staging and production can already get the **same** file, with `hemo deploy ENV --release ID`: promotion doesn't rebuild.
 
 Rollback starts a kept release. It never reverses migrations, because that can destroy data written since.
 

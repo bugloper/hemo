@@ -154,7 +154,11 @@ send_traffic_to() { # slot
     mv "$address.new" "$address"
 }
 
-activate() { # release id
+# One line for each time a release started serving: time, release, how, SHA-256, by whom.
+# The name is only what the sender's git says. Older lines have the first two alone.
+record() { echo "$(date -u +%FT%TZ) $1 $2 $(cat "$home/releases/$1/sha256" 2>/dev/null || echo -) $3" >> "$home/history"; }
+
+activate() { # release id, how, by whom
     local id=$1 old new began
     old=$(active_slot)
     new=${slots[0]}; [ "$old" = "$new" ] && new=${slots[1]}
@@ -179,7 +183,7 @@ activate() { # release id
     fresh=
     echo "$new" > "$home/active"
     after_switch "$new" "$old"
-    echo "$(date -u +%FT%TZ) $id" >> "$home/history"
+    record "$id" "$2" "${3:--}"
     say "serving $id"
 
     if [ -n "$old" ]; then
@@ -304,9 +308,11 @@ SQL
             *) die "no build for $(uname -m)" ;;
         esac
         ;;
-    deploy) # id, sha256, uploaded file
+    deploy) # id, sha256, uploaded file, [who, in hex]
         id=$1 sum=$2 upload=$3
         check_id "$id"
+        [[ ${4:-} =~ ^([0-9a-f]{2})*$ ]] || die "bad name"
+        by=$(printf '%b' "$(sed 's/../\\x&/g' <<< "${4:-}")" | tr -d '[:cntrl:]')
         lock
         [ "$(df --output=avail -m "$home" | tail -n 1)" -gt 500 ] || die "less than 500 MB of disk space is left"
         if [ ! -e "$home/releases/$id" ]; then
@@ -323,14 +329,17 @@ SQL
                     die "the upload isn't a release"
                 fi
             fi
+            echo "$sum" > "$home/releases/.$id/sha256"
             chmod 755 "$home/releases/.$id"
             mv "$home/releases/.$id" "$home/releases/$id"
             fresh=$id
+        elif [ "$(cat "$home/releases/$id/sha256" 2>/dev/null)" != "$sum" ]; then
+            die "the server already has another $id; nothing was changed"
         fi
         rm -f "$upload"
         say "migrating the database"
         migrate "$id" || die "the migration failed; the previous release is still serving"
-        activate "$id"
+        activate "$id" deploy "$by"
         ;;
     rollback) # [id]
         lock
@@ -340,14 +349,14 @@ SQL
         check_id "$id"
         [ -x "$home/releases/$id/app" ] || die "$id is no longer on the server"
         [ "$id" != "$serving" ] || die "$id is already serving"
-        activate "$id"
+        activate "$id" rollback
         say "database migrations were not undone"
         ;;
     restart)
         lock
         serving=$(release_on "$(active_slot)")
         [ -n "$serving" ] || die "nothing is deployed"
-        activate "$serving"
+        activate "$serving" restart
         ;;
     crashes) # Every minute. A process that crashed can't report itself, so hand its last line to the next one.
         [ -n "$(active_slot)" ] || exit 0
@@ -369,6 +378,7 @@ SQL
         slot=$(active_slot)
         [ -n "$slot" ] || { echo "nothing is deployed"; exit 0; }
         echo "serving   $(release_on "$slot")"
+        echo "sha256    $(cat "$home/releases/$(release_on "$slot")/sha256" 2>/dev/null || echo "not recorded")"
         echo "service   $(slot_state "$slot"), restarted $(slot_restarts "$slot") times"
         echo "ready     $(curl -fsS -m 3 -o /dev/null "http://$(slot_address "$slot"):3000/ready" 2>/dev/null && echo yes || echo no)"
         dump=$(latest_dump)
@@ -376,6 +386,13 @@ SQL
         echo "disk      $(df --output=pcent / | tail -n 1 | tr -d ' ') used"
         echo "releases  (newest last)"
         ls -1 "$home/releases" | sed 's/^/          /'
+        ;;
+    releases) # The last one is serving.
+        [ -s "$home/history" ] || { echo "nothing is deployed"; exit 0; }
+        printf '%-21s %-28s %-9s %-13s %s\n' TIME RELEASE HOW SHA256 BY
+        tail -n 20 "$home/history" | while read -r at id how sum by; do
+            printf '%-21s %-28s %-9s %-13s %s\n' "$at" "$id" "${how:--}" "${sum:0:12}" "${by:--}"
+        done
         ;;
     logs) # [-f]
         if [ "${1:-}" = -f ]; then trap - HUP PIPE; exec journalctl -t "$app-${slots[0]}" -t "$app-${slots[1]}" -n 50 -o cat -f; fi
