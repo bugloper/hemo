@@ -72,6 +72,27 @@ test "issues: an error the app logged counts even when the request succeeded, an
     }
 }
 
+@derive(sql.Row, Eq, Show)
+struct Kept { id: str }
+
+test "old requests go after a week, or sooner when there are too many" {
+    provide { TestPlatform } {
+        let url = test_url()?
+        provide { TestDatabase(url, []), Db } {
+            install_tables()?
+            save(Recorded { requests: [handled("a"), handled("b"), handled("c"), handled("d")], routes: [] }, "boot", "r1")?
+            for (id, hours) in [("a", 200i64), ("b", 3), ("c", 2), ("d", 1)] {
+                let _ = sql"UPDATE hemo_requests SET at = now() - $hours * interval '1 hour' WHERE id = $id".exec()?
+            }
+            forget_old(10)?
+            assert sql"SELECT id FROM hemo_requests ORDER BY at".query_as<Kept>()? == [Kept { id: "b" }, Kept { id: "c" }, Kept { id: "d" }]
+            forget_old(2)?
+            assert sql"SELECT id FROM hemo_requests ORDER BY at".query_as<Kept>()? == [Kept { id: "c" }, Kept { id: "d" }]
+            assert issues()?.len() == 1
+        }
+    }
+}
+
 test "issues: an ignored issue only counts, and each list shows its own" {
     provide { TestPlatform } {
         let url = test_url()?

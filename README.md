@@ -241,7 +241,7 @@ std.Log.error("the receipt wasn't printed", [.Str("printer", name)])
 - **Crashes:** on a server that `hemo setup` prepared, a crash becomes an issue with its cause, function, file and line, such as `crashed: bounds_check in shop.pick at app/pick.blood:12: index 7 out of bounds for len 3`. It takes up to about a minute, and needs the app to be running again. Elsewhere, and for a process that was killed, the issue only says that one ended, and its output is in your terminal or your host's log.
 - **Email:** set `HEMO_ALERT_EMAIL` to hear about issues that are new or came back. There is at most one email every five minutes, listing all of them. It contains each issue's title, which is your log message with its values, so don't log secrets or personal data.
 
-Failed requests are kept for 7 days and issues until you delete them from `hemo_issues`. For a request with an error, hemo also keeps the number of the signed-in user, when the app uses `hemo generate auth`. It stays with the issue after the account is deleted, and is never sent to Grafana or Sentry. hemo doesn't record stack traces of errors on the server. If the database or the mail server is down, no email arrives, so also watch `/up` from somewhere else.
+Failed requests are kept for up to 7 days and issues until you delete them from `hemo_issues`. For a request with an error, hemo also keeps the number of the signed-in user, when the app uses `hemo generate auth`. It stays with the issue after the account is deleted, and is never sent to Grafana or Sentry. hemo doesn't record stack traces of errors on the server. If the database or the mail server is down, no email arrives, so also watch `/up` from somewhere else.
 
 #### Errors in the browser
 
@@ -276,7 +276,7 @@ This builds a release version, requests the path for a few seconds, and lists th
 
 In development both are open on this machine only. In production they are closed until you set `HEMO_OBSERVE_TOKEN`. Then use it as the password at `/hemo` (any user name), or send `Authorization: Bearer TOKEN` to `/metrics`.
 
-Recorded: route patterns, statuses, times, SQL with placeholders, and log lines, so don't log secrets. Never recorded: paths, query values, bodies, cookies or other headers. Every failed or slow (0.5 s) request is kept for 7 days, with a sample of the rest; totals count every request.
+Recorded: route patterns, statuses, times, SQL with placeholders, and log lines, so don't log secrets. Never recorded: paths, query values, bodies, cookies or other headers. Every failed or slow (0.5 s) request is kept for up to 7 days, with a sample of the rest; totals count every request. When more than 200,000 are kept, about 200 MB, the oldest go first. That is checked once an hour, so a very busy app holds somewhat more for a while.
 
 ## Tests
 

@@ -133,6 +133,10 @@ grep -q "^$written rows in posts" ../backup.log || fail "the backup is incomplet
 serving=$(sed -n "s/^serving *//p" ../status.log)
 sudo sh -c "grep -qszx 'HEMO_RELEASE=$serving' /proc/[0-9]*/environ" || fail "the app doesn't know its release"
 sudo sh -c "grep -qszx 'MALLOC_MMAP_THRESHOLD_=1048576' \$(grep -lszx 'HEMO_RELEASE=$serving' /proc/[0-9]*/environ)" || fail "the app would keep the memory of password hashes"
+if [ -z "$shared" ]; then
+    sudo journalctl -o cat -t shop-127.0.0.2 -t shop-127.0.0.3 | grep '"hemo.request"' >/dev/null || fail "the app's log isn't in the journal"
+    if sudo grep -q '"hemo.request"' /var/log/syslog; then fail "the app's log is also in syslog, which has no size limit"; fi
+fi
 
 # The machine CI lends out isn't a tidy server, so only what hemo looks after must pass.
 "$hemo" audit production > ../audit.log || true

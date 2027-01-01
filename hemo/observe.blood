@@ -3,6 +3,8 @@ namespace hemo
 
 /// How long saved requests and totals are kept.
 priv const KEEP_DAYS: i64 = 7
+/// About 200 MB. A busy app records up to two million requests a day, which could fill its disk.
+priv const KEEP_REQUESTS: i64 = 200_000
 
 /// Creates or updates hemo's own tables. `db migrate` runs it, and running it again is harmless.
 pub fn install_tables() needs { sql.Db } fails { sql.Error } {
@@ -280,8 +282,9 @@ priv fn save_vanished(release: str) -> Vec<RequestRecord> needs { sql.Db, std.sy
 @derive(sql.Row)
 priv struct Gone { priv boot: str }
 
-priv fn forget_old() needs { sql.Db } fails { sql.Error } {
+priv fn forget_old(keep: i64) needs { sql.Db } fails { sql.Error } {
     let _ = sql"DELETE FROM hemo_requests WHERE at < now() - $KEEP_DAYS * interval '1 day'".exec()?
+    let _ = sql"DELETE FROM hemo_requests WHERE at < (SELECT at FROM hemo_requests ORDER BY at DESC OFFSET $keep - 1 LIMIT 1)".exec()?
     let _ = sql"DELETE FROM hemo_route_minutes WHERE minute < now() - $KEEP_DAYS * interval '1 day'".exec()?
 }
 
@@ -314,7 +317,7 @@ priv fn keep_saving(boot: str, release: str, out: std.sync.Shared<std.sync.Mutex
                         if streak >= 15 { for v in save_vanished(release) ?? [] { crashes.push(v.clone()) } }
                         if exporting { queue_out(out, crashes) }
                         if !alert_to.is_empty() { send_alerts(alert_to, url) ?? () }
-                        if streak % 1_800 == 0 { forget_old() ?? () }
+                        if streak % 1_800 == 0 { forget_old(KEEP_REQUESTS) ?? () }
                     }
                     streak += 1
                     failing = false

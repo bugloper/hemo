@@ -229,6 +229,23 @@
         enabled: true
         state: started
 
+    - name: Look for Ubuntu's second copy of the system log
+      ansible.builtin.stat:
+        path: /etc/rsyslog.d
+      register: rsyslog
+    - name: Keep the app's log out of that copy, which has no size limit
+      ansible.builtin.copy:
+        content: ":programname, startswith, \"{{ app }}-127.\" stop\n"
+        dest: "/etc/rsyslog.d/10-hemo-{{ app }}.conf"
+        mode: "0644"
+      when: rsyslog.stat.exists
+      register: second_copy
+    - name: Use that rule
+      ansible.builtin.systemd_service:
+        name: rsyslog
+        state: restarted
+      when: second_copy.changed
+
     - name: Look for crashes every minute
       ansible.builtin.systemd_service:
         name: "{{ app }}-crashes.timer"
