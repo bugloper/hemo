@@ -96,6 +96,9 @@ cat ../load.log
 written=$(sed -n 's/^written //p' ../load.log)
 [ "$(in_database 'SELECT count(*) FROM posts')" = "$written" ] || fail "writes were lost"
 
+headers=$(site -H 'Accept-Encoding: gzip' -D - -o /dev/null https://shop.localhost/posts)
+[[ ${headers,,} == *"content-encoding: gzip"* ]] || fail "pages aren't compressed"
+
 "$hemo" backup run production
 "$hemo" backup check production | tee ../backup.log
 grep -q "^$written rows in posts" ../backup.log || fail "the backup is incomplete"

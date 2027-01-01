@@ -64,7 +64,8 @@ The order is Identity, then observability steps O1 to O3, then deployment, then 
 | Files in S3 | Signing tested; checked live against rclone's S3 server. Not tried: AWS, R2 or another provider |
 | Cache | Tested |
 | Example app, `examples/tracker` | Tested in CI. Checked live on macOS arm64, killed in the middle of a job too: another process reported the crash and finished the job 67 seconds later |
-| Compression, load and soak tests | Not started |
+| Compression | Done by Caddy on deployed servers, checked in CI. The app itself doesn't compress |
+| Load, five minutes without a leak, overload | Checked live with the example app on macOS arm64: [results](#load-results). Not tried for hours, or on Linux for longer than a deploy |
 
 ## Phase 1 results
 
@@ -115,6 +116,14 @@ A release build in production mode, on the same laptop:
 | One row by key | 30,435 to 37,216 | 27,521 to 35,606 |
 
 By the medians, recording costs about 15% of the highest throughput. It can't be turned off yet. Memory went from 3.4 to 8.4 MB.
+
+## Load results
+
+The example app, release build in production mode, 8 workers and 8 database connections, with Postgres and the load generator on the same laptop:
+
+- **Mixed use for five minutes:** 20 clients creating, reading, listing, changing and deleting tasks, with 200 KB uploads and downloads. 3,863,554 requests, 12,700 a second, median 1.3 ms and p99 4.7 ms. None got an unexpected answer.
+- **No leak:** sampled every 15 s over the last four minutes, memory stayed between 12.2 and 15.0 MB and open files between 54 and 56. No deleted task's file was left behind.
+- **Overload:** 1,500 connections against the limit of 256 in flight. Listing 20 tasks still succeeded 12,700 times a second, against 15,500 to 16,000 without the overload, and the rest got 503. `/up` answered within 0.14 s, and latency was back to normal two seconds later.
 
 ## Deployment results
 

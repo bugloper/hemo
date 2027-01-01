@@ -291,7 +291,7 @@ hemo setup production                                       # asks before it cha
 hemo deploy production
 ```
 
-**Setup** installs Caddy (HTTPS certificates are automatic), Postgres, a firewall and nightly backups. It creates the user `hemo`, checks that it can log in, and only then turns off password and root logins. Use `--as ubuntu` if you can't log in as root. Running it again is safe, and `--check` shows what it would change.
+**Setup** installs Caddy (HTTPS certificates are automatic, and so is compression), Postgres, a firewall and nightly backups. It creates the user `hemo`, checks that it can log in, and only then turns off password and root logins. Use `--as ubuntu` if you can't log in as root. Running it again is safe, and `--check` shows what it would change.
 
 **Deploy** runs your tests, builds the last commit for Linux on your own machine (Docker isn't needed), and starts it beside the running version. Traffic moves only once the new version is ready. If anything fails before that, the old version keeps serving. Migrations run first, so the old version must be able to work with the new tables for a few seconds.
 
