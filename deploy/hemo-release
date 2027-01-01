@@ -291,6 +291,22 @@ SQL
         [ -n "$serving" ] || die "nothing is deployed"
         activate "$serving"
         ;;
+    crashes) # Every minute. A process that crashed can't report itself, so hand its last line to the next one.
+        [ -n "$(active_slot)" ] || exit 0
+        [ "$(as_postgres psql -qAtX -d "$app" -c "SELECT to_regclass('hemo_crashes') IS NOT NULL")" = t ] || exit 0
+        seen=$home/crashes.cursor
+        rm -f "$seen.new"
+        since=(--since -5min)
+        if [ -e "$seen" ]; then cp "$seen" "$seen.new"; since=(); fi
+        journalctl -t "$app-${slots[0]}" -t "$app-${slots[1]}" "${since[@]}" --cursor-file="$seen.new" -o short-unix --no-pager |
+            { grep -E '^[0-9.]+ [^ ]+ [^ ]+ blood trap: ' || true; } |
+            while read -r at _ _ text; do
+                printf '%s\n' "INSERT INTO hemo_crashes (at, text) VALUES (to_timestamp(:'at'), left(:'text', 500));" |
+                    as_postgres psql -qX -v ON_ERROR_STOP=1 -v "at=$at" -v "text=$text" -d "$app"
+            done
+        # Only now, so that what couldn't be saved is found again.
+        [ ! -e "$seen.new" ] || mv "$seen.new" "$seen"
+        ;;
     status)
         slot=$(active_slot)
         [ -n "$slot" ] || { echo "nothing is deployed"; exit 0; }

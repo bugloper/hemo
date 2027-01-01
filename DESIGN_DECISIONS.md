@@ -111,3 +111,4 @@ Made while extending error tracking:
 
 68. **Logging an error is how an app reports one.** A separate `report` function would be a second way to say the same thing, and existing log lines would stay invisible.
 69. **Alerts go through the job queue, in the transaction that marks them sent.** Several processes then send one email, and a mail server that is down only delays it.
+70. **The server reads crashes from the system log,** and the app doesn't watch itself. A second process around the app would complicate every start, stop and signal, for something that is rare.

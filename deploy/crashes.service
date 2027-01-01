@@ -1,0 +1,8 @@
+[Unit]
+Description=Hand crashes of {{ app }} to its error tracking
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/hemo-release {{ app }} crashes
+# Without a log line every minute for starting and stopping.
+LogLevelMax=notice

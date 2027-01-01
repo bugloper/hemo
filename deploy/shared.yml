@@ -48,22 +48,23 @@
       register: init
       changed_when: "'created' in init.stdout"
 
-    - name: Describe the nightly backup
+    - name: Describe the nightly backup and the search for crashes
       ansible.builtin.template:
-        src: "backup.{{ item }}"
-        dest: "/etc/systemd/system/hemo-{{ app }}-backup.{{ item }}"
+        src: "{{ item }}"
+        dest: "/etc/systemd/system/hemo-{{ app }}-{{ item }}"
         mode: "0644"
-      loop: [service, timer]
+      loop: [backup.service, backup.timer, crashes.service, crashes.timer]
       register: units
     - name: Read the new descriptions
       ansible.builtin.systemd_service:
         daemon_reload: true
       when: units.changed
-    - name: Back up every night
+    - name: Back up every night, and look for crashes every minute
       ansible.builtin.systemd_service:
-        name: "hemo-{{ app }}-backup.timer"
+        name: "hemo-{{ app }}-{{ item }}.timer"
         enabled: true
         state: started
+      loop: [backup, crashes]
       when: not ansible_check_mode or not units.changed
 
     - name: Describe the site

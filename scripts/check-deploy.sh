@@ -59,6 +59,8 @@ pub service Uploads {
     fn add(req: http.Request) -> hemo.File fails { hemo.Error }
     @http.get(path: "/{id}", body_plan: .Worker)
     fn show(id: i64) -> http.Response fails { hemo.Error }
+    @http.get(path: "/crash/{at}", body_plan: .Worker)
+    fn crash(at: u64) -> str
 }
 
 pub layer Uploads.Live: Uploads needs { sql.Db, hemo.Storage, hemo.Secrets } {
@@ -67,6 +69,10 @@ pub layer Uploads.Live: Uploads needs { sql.Db, hemo.Storage, hemo.Secrets } {
         hemo.save_file(upload)?
     }
     fn show(id: i64) -> http.Response fails { hemo.Error } { hemo.send_file(id)? }
+    fn crash(at: u64) -> str {
+        let few: Vec<u64> = [1, 2, 3]
+        "${few[at]}"
+    }
 }
 BLOOD
 rm app/controllers/uploads_tests.blood
@@ -141,5 +147,16 @@ passed=$(sed -n '/^Passed:/,/^Not checked:/p' ../audit.log)
 
 # Two releases later the upload is still there.
 site https://shop.localhost/uploads/1 | cmp - ../upload || fail "the uploaded file was lost"
+
+# A crash becomes an issue that names the function and the line. The timer's minute is skipped.
+site https://shop.localhost/uploads/crash/7 && fail "the app didn't crash"
+unit=shop-crashes; [ -z "$shared" ] || unit=hemo-shop-crashes
+systemctl is-active -q "$unit.timer" || fail "nothing looks for crashes"
+sudo systemctl start "$unit.service"
+for _ in $(seq 40); do crash=$(in_database "SELECT title FROM hemo_issues WHERE title LIKE 'crashed:%'"); [ -z "$crash" ] || break; sleep 1; done
+echo "$crash"
+[[ $crash == *bounds_check*"uploads.blood:"*"index 7 out of bounds for len 3" ]] || fail "the crash wasn't reported"
+sudo systemctl start "$unit.service"
+[ "$(in_database "SELECT count(*) FROM hemo_crashes")" = 0 ] || fail "the crash was found twice"
 [ "$(neighbour)" = "$before" ] || fail "setup or a deploy changed something that isn't the app's"
 echo "deploy: ok"

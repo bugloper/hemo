@@ -54,6 +54,11 @@ pub fn install_tables() needs { sql.Db } fails { sql.Error } {
             started_at TIMESTAMPTZ NOT NULL DEFAULT now(),
             seen_at TIMESTAMPTZ NOT NULL DEFAULT now()
         );
+        CREATE TABLE IF NOT EXISTS hemo_crashes (
+            id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+            at TIMESTAMPTZ NOT NULL,
+            text TEXT NOT NULL
+        );
         $JOB_TABLES
         $FILE_TABLES
         """)?
@@ -206,16 +211,50 @@ priv fn save(got: Recorded, boot: str, release: str) needs { sql.Db } fails { sq
     sql.tx(|mut tx: sql.Tx| -> () { provide { sql.InTx(tx.id()) } { save_all(got, boot, release)? } })?
 }
 
-priv const CRASHED: str = "a server process ended without shutting down (its last output says why)"
+priv const VANISHED: str = "a server process ended without shutting down and left no message"
 
-/// Files an issue for each process that stopped reporting without shutting down, and returns how many.
-priv fn save_crashes(release: str) -> u64 needs { sql.Db } fails { sql.Error } {
-    let found: u64 = 0
-    for boot in sql"DELETE FROM hemo_processes WHERE seen_at < now() - interval '30 seconds' RETURNING boot".query_as<Gone>()? {
-        save_issue(token_digest("crash"), CRASHED, "process ${boot.boot}", "", release)?
-        found += 1
-    }
-    found
+/// What a crash looks like as a problem, for its issue and for Sentry and Grafana.
+priv fn crash_record(title: str) -> RequestRecord needs { std.sys.Clock } {
+    let now = std.time.wall_ns()
+    RequestRecord { id: token_digest("$title $now")[0..32].clone(), method: "PROCESS", route: "crash", status: 500, started_ns: now, us: 0, db_us: 0, query_count: 0, queries: [], logs: [LogRecord { level: "error", text: title.clone() }] }
+}
+
+priv fn save_crash(title: str, release: str) -> RequestRecord needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let r = crash_record(title)
+    save_issue(fingerprint(r), title, "the server process", "", release)?
+    r
+}
+
+@derive(sql.Row)
+priv struct Crash { priv at: str, priv text: str }
+
+/// Files the crashes that the server found in the log. Blood's last line names the cause, the
+/// function, the file and the line.
+priv fn save_crashes(release: str) -> Vec<RequestRecord> needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    sql.tx(|mut tx: sql.Tx| -> Vec<RequestRecord> {
+        provide { sql.InTx(tx.id()) } {
+            let out: Vec<RequestRecord> = []
+            // After 10 seconds every process that is still alive has reported again.
+            for c in sql"DELETE FROM hemo_crashes WHERE at < now() - interval '10 seconds' RETURNING at::text AS at, text".query_as<Crash>()? {
+                out.push(save_crash("crashed: ${c.text.replace("blood trap: ", "")}", release)?)
+                // The process it came from, so that it isn't reported a second time as vanished.
+                let _ = sql"""
+                    DELETE FROM hemo_processes WHERE boot = (
+                        SELECT boot FROM hemo_processes WHERE seen_at < CAST(${c.at}::text AS timestamptz) + interval '1 second' ORDER BY seen_at DESC LIMIT 1
+                    )
+                    """.exec()?
+            }
+            out
+        }
+    })?
+}
+
+/// Files an issue for each process that stopped reporting without shutting down and whose crash the
+/// server, which looks every minute, hasn't found.
+priv fn save_vanished(release: str) -> Vec<RequestRecord> needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let out: Vec<RequestRecord> = []
+    for _ in sql"DELETE FROM hemo_processes WHERE seen_at < now() - interval '90 seconds' RETURNING boot".query_as<Gone>()? { out.push(save_crash(VANISHED, release)?) }
+    out
 }
 
 @derive(sql.Row)
@@ -251,10 +290,9 @@ priv fn keep_saving(boot: str, release: str, out: std.sync.Shared<std.sync.Mutex
             match saved {
                 .Ok(_) => {
                     provide { Db } {
-                        if streak >= 15 {
-                            let crashes = save_crashes(release) ?? 0
-                            if crashes > 0 && exporting { queue_out(out, [crash_record(boot, streak)]) }
-                        }
+                        let crashes = save_crashes(release) ?? []
+                        if streak >= 15 { for v in save_vanished(release) ?? [] { crashes.push(v.clone()) } }
+                        if exporting { queue_out(out, crashes) }
                         if !alert_to.is_empty() { send_alerts(alert_to, url) ?? () }
                         if streak % 1_800 == 0 { forget_old() ?? () }
                     }
@@ -271,11 +309,6 @@ priv fn keep_saving(boot: str, release: str, out: std.sync.Shared<std.sync.Mutex
             }
         }
     }
-}
-
-/// A crash in the shape of a request, for Sentry and Grafana.
-priv fn crash_record(boot: str, n: u64) -> RequestRecord needs { std.sys.Clock } {
-    RequestRecord { id: "$boot-${std.text.fmt_hex_u64(n | 0x4000_0000_0000_0000, 16)}", method: "PROCESS", route: "crash", status: 500, started_ns: std.time.wall_ns(), us: 0, db_us: 0, query_count: 0, queries: [], logs: [LogRecord { level: "error", text: CRASHED.clone() }] }
 }
 
 /// The last save, once every request has been answered.

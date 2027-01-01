@@ -152,12 +152,27 @@ test "observe: saving twice adds up, and a process that vanished becomes an issu
             let totals = RouteTotals { method: "GET", route: "/", count: 3, errors: 1, us: 30, max_us: 20, db_us: 6, queries: 9, buckets: [0; 10] }
             for _ in 0..2 { save(Recorded { requests: [], routes: [totals.clone()] }, "me", "r1")? }
             assert sql"SELECT sum(count)::bigint FROM hemo_route_minutes".scalar<i64>()? == 6
-            let _ = save_crashes("r2")?
-            assert issues()?.is_empty()
-            let _ = sql"UPDATE hemo_processes SET seen_at = now() - interval '31 seconds'".exec()?
-            let _ = save_crashes("r2")?
-            let _ = save_crashes("r2")?
+            assert save_vanished("r2")?.is_empty() && issues()?.is_empty()
+            let _ = sql"UPDATE hemo_processes SET seen_at = now() - interval '91 seconds'".exec()?
+            assert save_vanished("r2")?.len() == 1 && save_vanished("r2")?.is_empty()
             assert issues()?.len() == 1
+        }
+    }
+}
+
+test "crashes: what the server found names the cause once, and isn't also reported as vanished" {
+    provide { TestPlatform } {
+        let url = test_url()?
+        provide { TestDatabase(url, []), Db } {
+            install_tables()?
+            let _ = sql"INSERT INTO hemo_processes (boot, seen_at) VALUES ('older', now() - interval '80 seconds'), ('crashed', now() - interval '21 seconds'), ('alive', now())".exec()?
+            let _ = sql"INSERT INTO hemo_crashes (at, text) VALUES (now() - interval '20 seconds', 'blood trap: bounds_check in shop.pick at a.blood:2: index 7 out of bounds for len 3'), (now(), 'too new')".exec()?
+            let found = save_crashes("r2")?
+            assert found.len() == 1 && title_of(found[0]) == "crashed: bounds_check in shop.pick at a.blood:2: index 7 out of bounds for len 3"
+            assert text_of(issue_page(fingerprint(found[0]))?).contains("shop.pick at a.blood:2")
+            assert sql"SELECT string_agg(boot, ' ' ORDER BY boot) FROM hemo_processes".scalar<str>()? == "alive older"
+            let _ = sql"UPDATE hemo_processes SET seen_at = now() - interval '91 seconds' WHERE boot = 'older'".exec()?
+            assert save_vanished("r2")?.len() == 1 && issues()?.len() == 2
         }
     }
 }

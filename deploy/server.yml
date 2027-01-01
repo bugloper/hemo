@@ -216,6 +216,8 @@
         - { src: backup.timer, dest: "{{ app }}-backup.timer" }
         - { src: restore-test.service, dest: "{{ app }}-restore-test.service" }
         - { src: restore-test.timer, dest: "{{ app }}-restore-test.timer" }
+        - { src: crashes.service, dest: "{{ app }}-crashes.service" }
+        - { src: crashes.timer, dest: "{{ app }}-crashes.timer" }
       register: units
     - name: Read the new descriptions
       ansible.builtin.systemd_service:
@@ -227,6 +229,11 @@
         enabled: true
         state: started
 
+    - name: Look for crashes every minute
+      ansible.builtin.systemd_service:
+        name: "{{ app }}-crashes.timer"
+        enabled: true
+        state: started
     - name: Test the backup every week
       ansible.builtin.systemd_service:
         name: "{{ app }}-restore-test.timer"

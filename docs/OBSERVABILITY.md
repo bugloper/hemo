@@ -42,7 +42,7 @@ Recorded: route, status, timing, SQL text with placeholders, error type and mess
 
 ## Limits to design around
 
-- **A crash ends the process,** so it can't record itself. The supervisor keeps the last output, and the next start files it as an error. Blood's output names the file and line. hemo files an issue saying that a process died; it can't yet attach that output, or say which request was running.
+- **A crash ends the process,** so it can't record itself. Blood's last line names the cause, function, file and line. On a server, `hemo-release APP crashes` runs every minute, finds those lines in the log and puts them in `hemo_crashes`, and the running app files them as issues. hemo can't say which request was running, and the addresses Blood prints below that line aren't translated into names.
 - **Telemetry goes to an `https://` address,** or unencrypted to a collector on the same machine. An app deployed beside other sites runs in a container, where the server isn't "the same machine", so it needs `https://`.
 - **Sentry** accepts traces and logs over OTLP but not metrics, and calls its traces endpoint "in development" **[D]**. hemo sends failures in Sentry's own event format. This has not been tried with Sentry itself.
 - **Grafana's all-in-one image** (`grafana/otel-lgtm`) is for development and testing, not production **[D]**. `hemo observe` uses it only locally.
