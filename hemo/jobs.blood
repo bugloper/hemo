@@ -202,10 +202,15 @@ priv fn save_schedules(all: [Schedule], now: i64) needs { sql.Db } fails { sql.E
 priv struct Due { priv name: str, priv cron: str }
 
 /// Enqueues whatever is due. Processes that look at the same time enqueue it once.
-priv fn enqueue_due(now: i64) needs { sql.Db } fails { sql.Error } {
+/// `now` decides both what is due and when it is due next: with the database's clock for one of them,
+/// a small difference between the clocks would enqueue a job twice.
+priv fn enqueue_due(wall: i64) needs { sql.Db } fails { sql.Error } {
+    // Postgres keeps microseconds, and would round up to a time that hasn't come.
+    let now = wall - wall % 1_000
+    let at_now = Time { at: std.time.Timestamp { ns: now } }
     sql.tx(|mut tx: sql.Tx| -> () {
         provide { sql.InTx(tx.id()) } {
-            for d in sql"SELECT name, cron FROM hemo_schedules WHERE next_at <= now() FOR UPDATE SKIP LOCKED".query_as<Due>()? {
+            for d in sql"SELECT name, cron FROM hemo_schedules WHERE next_at <= $at_now FOR UPDATE SKIP LOCKED".query_as<Due>()? {
                 let .Some(at) = next_time(d.cron, now) else { continue }
                 let _ = sql"UPDATE hemo_schedules SET next_at = $at WHERE name = ${d.name}".exec()?
                 let _ = sql"INSERT INTO hemo_jobs (name, input, run_at) VALUES (${d.name}, 'null', now())".exec()?

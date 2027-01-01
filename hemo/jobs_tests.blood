@@ -102,9 +102,12 @@ test "schedules: enqueue once when due, however many processes look, and follow 
             save_schedules(daily, now)?
             save_schedules(daily, now + 1)?
             assert sql"SELECT to_char(next_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') FROM hemo_schedules".scalar<str>()? == "2027-01-01 03:00"
-            let _ = sql"UPDATE hemo_schedules SET next_at = now() - interval '3 days'".exec()?
-            enqueue_due(now)?
-            enqueue_due(now)?
+            // By the app's clock alone. The database's may already have reached 03:00.
+            let due = now + 17 * 3_600_000_000_000
+            enqueue_due(due - 1)?
+            assert count_of(sql"SELECT count(*) FROM hemo_jobs")? == 0
+            enqueue_due(due)?
+            enqueue_due(due)?
             assert count_of(sql"SELECT count(*) FROM hemo_jobs")? == 1
             save_schedules([Schedule { name: "note", cron: "*/5 * * * *" }], now)?
             assert sql"SELECT to_char(next_at AT TIME ZONE 'UTC', 'HH24:MI') FROM hemo_schedules".scalar<str>()? == "10:05"
