@@ -1,6 +1,6 @@
 # hemo
 
-<img src="docs/assets/hemo.svg" alt="" width="360">
+<img src="docs/assets/hemo.svg" alt="" width="140">
 
 A batteries-included web framework for [Blood](docs/BLOOD.md). It has Rails' conventions and generators, with the compiler checking the wiring.
 
