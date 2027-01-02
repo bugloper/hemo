@@ -28,8 +28,10 @@ cp .env.example .env               # then set the two database URLs
 hemo generate scaffold Post title:str 'body:str?'
 hemo db create && hemo db migrate
 hemo test
-hemo server                        # http://127.0.0.1:3000/posts
+hemo dev                           # http://127.0.0.1:3000/posts
 ```
+
+`hemo dev` builds and starts the app again after each change. If a change doesn't compile, it shows why and keeps the last version running. `hemo server` runs it once.
 
 `hemo new` copies the framework into the app, so the binary must stay in this checkout's `bin/`.
 
@@ -72,6 +74,23 @@ pub layer Posts.Live: Posts {
 Every route needs `body_plan: .Worker`. Without it an action would block the event loop, so hemo refuses to start and names the route.
 
 `hemo.Current.request_id()` returns the request's ID inside an action that declares `needs { hemo.Current }`.
+
+## Languages
+
+Write what your app says as a struct, with one value for each language:
+
+```blood
+pub struct Texts { pub welcome: str, pub sign_in: str }
+
+pub fn texts() -> Texts needs { hemo.Current } {
+    match hemo.Current.language(["en", "de"]) {
+        "de" => Texts { welcome: "Willkommen", sign_in: "Anmelden" },
+        _ => Texts { welcome: "Welcome", sign_in: "Sign in" },
+    }
+}
+```
+
+If a language lacks a text, the app doesn't compile. `hemo.Current.language` picks the one that the reader's browser prefers, or the first. A job has no reader, so save the language with the user and choose by that. hemo's own error messages are in English.
 
 ## Your API for others
 
@@ -196,7 +215,17 @@ hemo.update<Post, i64, PostInput>(id, input)?               // also sets updated
 hemo.update_locked<Post, i64, PostInput>(id, version, input)?  // 409 if someone else changed it
 hemo.delete<Post, i64>(id)?
 hemo.preload<Comment>(Comment.c().post_id, ids, |c| c.post_id)?  // one query, grouped by parent
+hemo.find_all<Post>(ids, |p| p.id)?                          // one query, by id
 ```
+
+`hemo generate model Comment post:references body:str` also connects the two models, if the app has a `Post`:
+
+```blood
+comment.post()?                                             // its Post
+post.comments().order(sql.desc(Comment.c().id)).limit(5).load()?
+```
+
+Each call is one query. For a whole list use `find_all` or `preload`, and one query does for all of it.
 
 `where` checks the value's type against the column when compiling. `sql.gt` and the other `sql.*` conditions don't. Values are always sent as parameters, never as SQL text. For anything else, write `sql"..."` and turn its failure into a response with `hemo.Error.from_sql(e)`.
 
@@ -287,11 +316,17 @@ match job.name {
 hemo.deliver(hemo.Message { to: user.email, subject: "Hello", text: "..." })?
 ```
 
+`hemo generate mail Welcome` writes `welcome_mail(to)` in `app/mails/`, with a text version, an HTML version and the layout that all your emails share. To attach files of up to 10 MB together:
+
+```blood
+attachments: [hemo.MailFile.new("invoice.pdf", "application/pdf", bytes)]
+```
+
 This sends through a job. Set `SMTP_URL` and `MAIL_FROM`; without them development writes the message to the log, and in production the job fails. Make links with `hemo.Current.link("/path")`, which uses `APP_URL`.
 
 - **The connection is always encrypted** and the mail server must support TLS 1.3. There is no fallback, except to a mail server on the same machine.
-- **Plain text only,** one recipient per message, and no attachments.
-- **The message is in the database until it is sent,** including any reset link in it.
+- **One recipient per message.**
+- **The message is in the database until it is sent,** including its files and any reset link in it.
 
 ## Files
 

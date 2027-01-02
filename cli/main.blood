@@ -15,11 +15,13 @@ usage: hemo <command>
                               the same as pages with forms, for browsers
   generate model NAME FIELDS...
                               add a model and its table
+  generate mail NAME          add an email with a text and an HTML version
   generate auth               add sign up, login, password reset, email verification, API tokens and roles
   generate migration NAME     add an empty schema change
   db create|drop              create or delete this app's databases
   db migrate|rollback|status  change or show the schema
   server                      build and run the app
+  dev                         the same, and again after every change that compiles
   routes                      print the route table
   openapi                     write openapi.json, which describes the API for other programs
   test [ARGS...]              run the app's tests (arguments go to `blood test`)
@@ -119,11 +121,13 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs,
             "generate" | "g" if args.len() == 3 && args[1] == "controller" => { report(new_controller(args[2])?)?; 0 }
             "generate" | "g" if args.len() == 2 && args[1] == "auth" => { report(new_auth()?)?; 0 }
             "generate" | "g" if args.len() == 3 && args[1] == "migration" => { report(new_migration(args[2])?)?; 0 }
+            "generate" | "g" if args.len() == 3 && args[1] == "mail" => { report(new_mail(args[2])?)?; 0 }
             "generate" | "g" if args.len() >= 3 && args[1] == "model" => { report(new_model(args[2], args[3..args.len()])?)?; 0 }
             "generate" | "g" if args.len() >= 4 && args[1] == "scaffold" && args[args.len() - 1] == "--html" => { report(new_pages(args[2], args[3..args.len() - 1])?)?; 0 }
             "generate" | "g" if args.len() >= 3 && args[1] == "scaffold" => { report(new_scaffold(args[2], args[3..args.len()])?)?; 0 }
             "db" if args.len() == 2 => blood(["run", "--", "db", args[1].clone()]),
             "server" if args.len() == 1 => blood(["run"]),
+            "dev" if args.len() == 1 => program(["sh", std.path.join(checkout()?, "scripts/dev.sh")]),
             "routes" if args.len() == 1 => blood(["run", "--", "routes"]),
             "openapi" if args.len() == 1 => openapi()?,
             "test" => {

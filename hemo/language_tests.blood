@@ -1,0 +1,10 @@
+namespace hemo
+
+test "language: the reader's order of preference, then the app's first" {
+    let known: Vec<str> = ["en", "de", "pt-BR"]
+    for c in [("", "en"), ("de", "de"), ("de-CH, en;q=0.9", "de"), ("fr, de;q=0.5, en;q=0.7", "en"), ("*", "en"), ("pt-br", "pt-BR"), ("pt", "en"),
+        ("fr;q=1, de;q=x", "en"), ("de;q=0", "en"), ("de;q=9", "en"), (";;,,q=", "en"), ("DE", "de")] {
+        assert choose_language(c.0, known) == c.1
+    }
+    assert choose_language("de", []) == ""
+}

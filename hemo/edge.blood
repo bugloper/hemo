@@ -28,7 +28,7 @@ pub layer Boot.Test: Boot {
 }
 
 priv fn context_of(boot_id: u64, env: Env, url: str, meta: http.RequestMeta) -> Context {
-    Context { boot_id, number: meta.request_id, env, url: url.clone(), notice: .None }
+    Context { boot_id, number: meta.request_id, env, url: url.clone(), notice: .None, languages: "" }
 }
 
 /// Whether a browser sent this request from another site's page. Such a request carries the user's
@@ -70,6 +70,7 @@ priv fn answer(boot_id: u64, env: Env, url: str, meta: http.RequestMeta, mut req
     let route: str = if req.pattern.is_empty() { "(no route)" } else { req.pattern.clone() }
     let context = context_of(boot_id, env, url, meta)
     context.notice = notice_in(env, req)
+    context.languages = req.header("Accept-Language") ?? ""
     Recorder.begin(digest_of(credentials(context, req)))
     let sites = Guard.sites()
     let preflight: Option<http.Response> = if req.match_status == 405 && !sites.is_empty() { req.cors_preflight(cors(sites)) } else { .None }

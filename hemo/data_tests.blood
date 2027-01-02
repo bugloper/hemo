@@ -130,6 +130,9 @@ test "preload groups children by parent" {
         provide { TestDatabase(url, posts()), Db } {
             for t in ["a", "b", "c"] { let _ = post(t)? }
             for id in [1i64, 1, 2] { let _ = create<Comment, CommentInput>(CommentInput { post_id: id, body: "x" })? }
+            let posts = find_all<Post>([2, 1, 99], |p| p.id)?
+            assert posts.len() == 2 && posts.get_view(1) is .Some(p) && p.id == 1 && !posts.contains(99)
+            assert find_all<Post>([], |p| p.id)?.is_empty()
             let by_post = preload<Comment>(Comment.c().post_id, [1, 2, 3], |c| c.post_id)?
             assert by_post.get_view(1) is .Some(xs) && xs.len() == 2
             assert by_post.get_view(2) is .Some(ys) && ys.len() == 1

@@ -169,3 +169,9 @@ Made while adding F3, not reviewed:
 104. **Live pages fetch themselves again.** Sending HTML or data over the stream would need a second check of who may see it, for each reader and each change.
 105. **Changes travel through Postgres `NOTIFY`.** It reaches every process, and obeys transactions. Redis would be one more thing to run.
 106. **No WebSockets for now.** Writing a WebSocket server in hemo would mean owning a security-sensitive protocol that belongs in Blood.
+
+Made while adding F4, not reviewed:
+
+107. **Translations are Blood structs, not files of strings.** The compiler then finds every text that is missing, and there is no format to learn. The cost is that a translator edits source code.
+108. **`hemo dev` is a small shell script,** like `hemo observe`. Blood has no watch mode. It looks for newer files twice a second.
+109. **Attachments are kept in the job** rather than as references to stored files, so an email doesn't change if its file does.

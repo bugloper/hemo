@@ -11,6 +11,8 @@ pub struct Context {
     priv url: str,
     /// What `hemo.redirect` left for this page to say.
     priv notice: Option<str>,
+    /// The browser's `Accept-Language`.
+    priv languages: str,
 }
 
 /// The id sent to the client as `X-Request-Id` and written on the request's log line.
@@ -45,6 +47,8 @@ pub service Current {
     fn link(path: str) -> str
     /// The message that `hemo.redirect` left for this page, if any.
     fn notice() -> Option<str>
+    /// The one of `known` that the reader prefers, such as `["en", "de"]`. In a job it is the first.
+    fn language(known: [str]) -> str
 }
 
 pub layer Current.Of(context: Context): Current {
@@ -52,4 +56,5 @@ pub layer Current.Of(context: Context): Current {
     fn env() -> Env { context.env }
     fn link(path: str) -> str { "${context.url}$path" }
     fn notice() -> Option<str> { context.notice.clone() }
+    fn language(known: [str]) -> str { choose_language(context.languages, known) }
 }

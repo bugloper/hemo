@@ -16,7 +16,7 @@ Status: **"now" exists; P2 to P7 are planned, accepted on 2027-01-01 and not bui
 | Command | | |
 |---|---|---|
 | `new`, `update`, `generate ...`, `db ...`, `server`, `routes`, `openapi`, `test`, `profile`, `observe` | now | |
-| `dev` | F | The server, restarted when a file changes |
+| `dev` | now | The server, started again after every change that compiles |
 | `build arm64\|x64` | now | Makes a release and prints its digest. Changes nothing else |
 | `ci` | P4 | Everything a pipeline checks: tests, formatting, secrets, vulnerabilities |
 
