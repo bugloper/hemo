@@ -39,7 +39,10 @@ pub fn enqueue<T: std.Json>(name: str, input: T, wait_seconds: i64 = 0) needs { 
 
 /// Sends an email soon, through a job. A slow or broken mail server then doesn't hold up the
 /// request, and the mail isn't lost.
-pub fn deliver(message: Message) needs { sql.Db } fails { Error } { enqueue(MAIL_JOB, message)? }
+pub fn deliver(message: Message) needs { sql.Db } fails { Error } {
+    if attached_bytes(message) > MAX_ATTACHED { fail .Invalid }
+    enqueue(MAIL_JOB, message)?
+}
 
 /// Every hemo table for jobs.
 priv const JOB_TABLES: str = """
@@ -106,7 +109,7 @@ priv fn attempt(c: Claimed, boot_id: u64, env: Env, url: str) -> Option<str> nee
     let started = std.sys.Clock.now()
     Recorder.begin("")
     // Job ids and request numbers both count up from 1, so the top bit keeps them apart.
-    let context = Context { boot_id, number: c.id.to_u64() | 0x8000_0000_0000_0000, env, url: url.clone(), notice: .None }
+    let context = Context { boot_id, number: c.id.to_u64() | 0x8000_0000_0000_0000, env, url: url.clone(), notice: .None, languages: "" }
     let id = context.request_id()
     let job = Job { id: c.id, name: c.name.clone(), attempt: c.attempts, input: c.input.clone(), context }
     let failure: Option<str> = if job.name == MAIL_JOB {

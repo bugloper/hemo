@@ -79,6 +79,7 @@ priv const REOPEN_ID: u32 = 4_000_000_020
 priv const LOGO_ID: u32 = 4_000_000_021
 priv const BROWSER_JS_ID: u32 = 4_000_000_030
 priv const REPORT_ID: u32 = 4_000_000_031
+priv const LIVE_JS_ID: u32 = 4_000_000_032
 
 priv fn is_browser(id: u32) -> bool { id == BROWSER_JS_ID || id == REPORT_ID }
 priv fn is_console(id: u32) -> bool { id >= OVERVIEW_ID && id <= LOGO_ID }
@@ -96,6 +97,7 @@ priv fn console_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
     b.add_with_plan(.Post, "/hemo/jobs/{id}/delete", DELETE_ID, .Worker {})?
     b.add_with_plan(.Get, "/hemo/browser.js", BROWSER_JS_ID, .Worker {})?
     b.add_with_plan(.Post, "/hemo/browser", REPORT_ID, .Worker { max_bytes: .Some(MAX_REPORT_BYTES) })?
+    b.add_with_plan(.Get, "/hemo/live.js", LIVE_JS_ID, .Discard)?
     b.add_with_plan(.Get, "/hemo/style.css", STYLE_ID, .Worker {})?
     b.add_with_plan(.Get, "/hemo/logo.svg", LOGO_ID, .Worker {})?
 }

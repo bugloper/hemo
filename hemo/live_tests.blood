@@ -1,0 +1,46 @@
+namespace hemo
+
+layer LiveApp: App {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { b.add_with_plan(.Get, "/live", 0, .Worker {})? }
+    fn handle(_context: Context, mut _req: http.Request) -> http.Response { live(["posts", "projects/7"]) ?? http.Response.status(500) }
+}
+
+test "live: topics are checked, and an ordinary answer stays one" {
+    for bad in ["", "a b", "a,b", "a\r\nb", "*", "é"] { assert (try live([bad.clone()])) is .Err(.Internal) }
+    assert (try live([])) is .Err(.Internal)
+    assert outcome_of(http.Response.text(200, "x")) is .Reply(_)
+    let .Sse { head, .. } = outcome_of(live(["posts", "projects/7"])?.with_header("X-Request-Id", "9")) else { assert false; return }
+    assert head.header(TOPICS) is .Some(t) && t == "posts,projects/7"
+    assert head.header("X-Request-Id") is .Some(id) && id == "9"
+}
+
+test "live: the browser gets a stream, and never sees the topics" {
+    provide { LiveApp, Testing } {
+        let r = hemo.testing.get("/live")
+        assert r.status == 200 && r.header("Content-Type") is .Some(t) && t.starts_with("text/event-stream")
+        assert !r.has_header(TOPICS)
+    }
+}
+
+test "live: a change reaches another connection, unless it is undone" {
+    provide { TestPlatform } {
+        let url = test_url()?
+        provide { TestDatabase(url, []), Db } {
+            let conn = pg.connect(pg.Config.from_url(url.expose())?)?
+            defer pg.Conn.close(move conn)
+            conn.listen(CHANNEL)?
+            let topic = "t${std.sys.Clock.now()}"
+            let undone: Result<(), Error> = try {
+                transaction(|tx: u64| { provide { sql.InTx(tx) } { changed("$topic/undone")?; fail Error.Conflict } })?
+            }
+            assert undone is .Err(.Conflict)
+            transaction(|tx: u64| { provide { sql.InTx(tx) } { changed(topic)? } })?
+            let seen: Vec<str> = []
+            for _ in 0..100 {
+                while conn.poll_notification()? is .Some(n) { if n.payload.starts_with(topic) { seen.push(n.payload) } }
+                if seen.is_empty() { std.sys.Clock.sleep(std.time.millis(20)) }
+            }
+            assert seen == [topic]
+        }
+    }
+}

@@ -11,3 +11,9 @@ test "the home page welcomes visitors" {
 test "every route is safe to serve" {
     provide { hemo.Database.None, Application, hemo.Testing } { hemo.check_routes()? }
 }
+
+test "the welcome is in the reader's language" {
+    provide { hemo.Database.None, Application, hemo.Testing } {
+        assert hemo.testing.call(http.TestReq.get("/").header("Accept-Language", "de-CH, en;q=0.5")).json<Welcome>()?.message == "Willkommen bei tracker"
+    }
+}

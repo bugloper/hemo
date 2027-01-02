@@ -230,3 +230,17 @@ test "the hardened profile needs everything that makes it one" {
     ]
     for text in bad { assert (try parse_target(text, "f")) is .Err(_) }
 }
+
+test "an app can get hemo from GitHub, and move to another commit" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("fw")?
+        std.sys.write_text("fw/package.blood", "framework manifest")?
+        assert !new_app("blog", "fw", .Some("aaa"))?.contains("vendor/hemo/") && !std.sys.Fs.exists("blog/vendor")?
+        let text = std.sys.Fs.read_text("blog/package.blood")?
+        assert text.contains("Dep { name: \"hemo\", source: .Git { url: \"https://github.com/bugloper/hemo\", rev: \"aaa\", path: \"hemo\" }, allow_ffi: true,")
+        assert !uses_git()?
+        std.sys.write_text("package.blood", text)?
+        assert uses_git()? && repin("bbb")? == "aaa"
+        assert std.sys.Fs.read_text("package.blood")? == text.replace("aaa", "bbb")
+    }
+}

@@ -1,0 +1,12 @@
+namespace tracker
+
+pub fn assignment_mail(to: str, task: Task, project: Project, link: str) -> hemo.Message {
+    let title = "A task for you: ${task.title}"
+    let details = task.details ?? ""
+    hemo.Message {
+        to: to.clone(),
+        subject: title,
+        text: "You were given the task \"${task.title}\" in ${project.name}.\n\n$details\n\n$link",
+        html: .Some(mail_layout(title, html"<p>It is in the project ${project.name}.</p><p>$details</p><p><a href='$link'>Open the task</a></p>").into_str()),
+    }
+}

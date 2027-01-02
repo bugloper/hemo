@@ -142,6 +142,20 @@ test "mail: the message is encoded so that nothing in it can end it or add heade
     assert header_text("Plain subject") == "Plain subject"
 }
 
+test "mail: HTML and files are parts of their own, and can't add headers" {
+    let m = Message { to: "ada@example.com", subject: "Hi", text: "Plain", html: .Some("<p>Rich</p>"), attachments: [MailFile.new("Grüße (1)'s.txt", "text/plain", [104, 105])] }
+    check_message(m)?
+    let text = compose(m, "app@example.com", "id", "now")
+    assert text.contains("multipart/mixed; boundary=\"=_mixed_id\"") && text.contains("multipart/alternative; boundary=\"=_either_id\"")
+    assert text.contains("UTF-8''Gr%C3%BC%C3%9Fe%20%281%29%27s.txt\r\n") && text.contains("text/plain; charset=utf-8\r\nContent-Disposition") && text.contains("aGk=") && text.ends_with("--=_mixed_id--\r\n")
+    for line in text.split("\r\n") { assert line.len() <= 200 }
+    for bad in [MailFile.new("a\r\nBcc: x", "text/plain", []), MailFile.new("../a", "text/plain", []), MailFile.new("a", "text/plain\r\nX: y", []), MailFile.new("a", "text", [])] {
+        assert (try check_message(Message { to: "ada@example.com", subject: "Hi", text: "", attachments: [bad.clone()] })) is .Err(.BadMessage { .. })
+    }
+    // Saved by a version of hemo that knew only text.
+    assert std.json.decode<Message>("{\"to\":\"a@b.c\",\"subject\":\"s\",\"text\":\"t\"}")?.attachments.is_empty()
+}
+
 test "mail: SMTP_URL is read strictly" {
     let .Some(s) = parse_smtp("smtp://ada%40example.com:p%3Aw@mail.example.com:2525/") else { assert false; return }
     assert s.user == "ada@example.com" && s.password.expose() == "p:w" && s.host == "mail.example.com" && s.port == 2_525 && !s.implicit_tls

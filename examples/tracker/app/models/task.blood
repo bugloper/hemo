@@ -34,6 +34,8 @@ impl hemo.Validate for TaskInput {
 @derive(sql.Row, sql.Params)
 pub struct NewTask { pub project_id: i64, pub title: str, pub details: Option<str>, pub status: str, pub assignee_id: Option<i64> }
 
+pub fn Task.project(t: Task) -> Project needs { sql.Db } fails { hemo.Error } { hemo.find<Project, i64>(t.project_id)? }
+
 /// A task the signed-in user may see, or 404, so that nobody learns that it exists.
 pub fn visible_task(id: i64) -> Task needs { sql.Db, hemo.Identity } fails { hemo.Error } {
     let task = hemo.find<Task, i64>(id)?
@@ -47,7 +49,7 @@ pub fn mail_assignment(task_id: i64) needs { sql.Db, hemo.Current } fails { hemo
     let .Some(assignee) = task.assignee_id else { return }
     let user = hemo.find<User, i64>(assignee)?
     let link = hemo.Current.link("/tasks/$task_id")
-    hemo.deliver(hemo.Message { to: user.email.clone(), subject: "A task for you: ${task.title}", text: "You were given the task \"${task.title}\".\n\n$link" })?
+    hemo.deliver(assignment_mail(user.email, task, task.project()?, link))?
 }
 
 @derive(sql.Row)
@@ -59,5 +61,10 @@ pub fn mail_digest() needs { sql.Db } fails { hemo.Error } {
         SELECT u.email, string_agg('- ' || t.title, E'\\n' ORDER BY t.id) AS titles
         FROM tasks t JOIN users u ON u.id = t.assignee_id WHERE t.status <> 'done' GROUP BY u.email ORDER BY u.email
         """.query_as<OpenTasks>() catch { e => fail hemo.Error.from_sql(e) }
-    for p in people { hemo.deliver(hemo.Message { to: p.email.clone(), subject: "Your open tasks", text: p.titles.clone() })? }
+    for p in people { hemo.deliver(hemo.Message {
+        to: p.email.clone(),
+        subject: "Your open tasks",
+        text: p.titles.clone(),
+        attachments: [hemo.MailFile.new("tasks.txt", "text/plain", std.bytes.of_str(p.titles))],
+    })? }
 }

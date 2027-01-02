@@ -1,0 +1,11 @@
+/// What the app says, in each language. A text that is missing from one doesn't compile.
+namespace tracker
+
+pub struct Texts { pub welcome: str }
+
+pub fn texts() -> Texts needs { hemo.Current } {
+    match hemo.Current.language(["en", "de"]) {
+        "de" => Texts { welcome: "Willkommen bei tracker" },
+        _ => Texts { welcome: "Welcome to tracker" },
+    }
+}

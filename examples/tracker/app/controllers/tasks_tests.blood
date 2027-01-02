@@ -26,6 +26,7 @@ test "tasks: assigning, mail, filters and attachments" {
             let mail = hemo.testing.sent_mail()
             assert mail.len() == before + 2
             assert mail[before].to == "bob@example.com" && mail[before].text.contains("/tasks/$t")
+            assert mail[before].html is .Some(page) && page.contains("It is in the project Compiler.")
 
             assert get_as(ada, "/projects/$id/tasks").json<hemo.Page<Task>>()?.total == 2
             assert get_as(ada, "/projects/$id/tasks?status=done").json<hemo.Page<Task>>()?.total == 1
@@ -37,6 +38,7 @@ test "tasks: assigning, mail, filters and attachments" {
             assert hemo.testing.run_jobs()? == 0
             let digest = hemo.testing.sent_mail()
             assert digest.len() == before + 3 && digest[before + 2].text == "- Parse"
+            assert digest[before + 2].attachments == [hemo.MailFile.new("tasks.txt", "text/plain", std.bytes.of_str("- Parse"))]
 
             let a = upload_as(bob, "/tasks/$t/attachments", "notes.txt", "hello").json<Attachment>()?
             assert a.name == "notes.txt"

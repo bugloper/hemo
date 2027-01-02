@@ -1,0 +1,166 @@
+/// Pages that change by themselves. An open page waits on an event stream; `changed` tells it to
+/// fetch itself again. Only the fact that something changed is sent, never what, so a page can't
+/// show more than its reader may see, and nobody learns anything after logging out.
+namespace hemo
+
+/// The Postgres channel that carries changes to every process of an app.
+priv const CHANNEL: str = "hemo_live"
+/// How `live` names its topics to the server, which takes this header off.
+priv const TOPICS: str = "X-Hemo-Live"
+/// Every open page has this topic too, for when signals may have been missed.
+priv const EVERYONE: str = "*"
+priv const MAX_TOPIC: u64 = 200
+priv const MAX_TOPICS: u64 = 16
+/// Comments that keep proxies from closing a quiet stream, and find readers who are gone.
+priv const HEARTBEAT_MS: u64 = 20_000
+/// Each reader of a topic adds this much to the time over which they all fetch their pages again.
+priv const SPREAD_MS: u64 = 2
+
+priv fn is_topic(t: str) -> bool {
+    if t.is_empty() || t.len() > MAX_TOPIC { return false }
+    for b in std.bytes.of_str(t) {
+        if !(b >= 97 && b <= 122 || b >= 65 && b <= 90 || b >= 48 && b <= 57 || b == 45 || b == 46 || b == 47 || b == 58 || b == 95) { return false }
+    }
+    true
+}
+
+/// Answers with a stream that says when one of `topics` changes. Check first that the reader may
+/// know of them. A topic has letters, digits and `-_./:` only, such as `projects/7`.
+pub fn live(topics: [str]) -> http.Response fails { Error } {
+    if topics.is_empty() || topics.len() > MAX_TOPICS { fail .Internal }
+    let list: str = ""
+    for t in topics {
+        if !is_topic(t) { fail .Internal }
+        if !list.is_empty() { list.push(",") }
+        list.push(t)
+    }
+    http.Response.text(200, "").with_content_type("text/event-stream").with_header("Cache-Control", "no-store").with_header(TOPICS, list)
+}
+
+/// Tells every page that is live on `topic` to fetch itself again. Inside `transaction` that
+/// happens once it commits, and not at all if it is undone.
+pub fn changed(topic: str) needs { sql.Db } fails { Error } {
+    if !is_topic(topic) { fail .Internal }
+    let _ = sql"SELECT pg_notify($CHANNEL, $topic)".exec() catch { e => fail Error.from_sql(e) }
+}
+
+/// Turns what `live` returned into an open stream, and leaves any other answer as it is.
+priv fn outcome_of(move r: http.Response) -> http.Outcome {
+    let is_live = match r.header(TOPICS) { .Some(_) => true, .None => false }
+    if !is_live { return .Reply(move r) }
+    let head = http.ResponseHead.new(r.status)
+    let lines: str = r.headers.clone()
+    for line in lines.split("\r\n") {
+        let at = line.find(":") catch { _ => continue }
+        head.headers.append(line[0..at].clone(), line[at + 1..line.len()].trim().clone()) ?? ()
+    }
+    .Sse { head, config: http.SseConfig { heartbeat_ms: HEARTBEAT_MS } }
+}
+
+/// Subscribes a stream that is about to open. Runs on the event loop, as Blood asks.
+priv fn join_topics(conn: http.ConnId, mut head: http.ResponseHead) needs { http.SseHub, std.Log } {
+    let .Some(list) = head.header(TOPICS) else { return }
+    let topics: str = list.clone()
+    head.headers.remove(TOPICS)
+    if !http.SseHub.is_active() { return }
+    let joined = http.SseHub.subscribe(conn, EVERYONE)
+    for t in topics.split(",") { joined = http.SseHub.subscribe(conn, t) && joined }
+    if !joined { std.Log.log(.Warn, "hemo.live", "too many topics, so a page won't update itself", [.Str("topics", topics)]) }
+}
+
+/// Passes `topic` on to this process's readers. They wait a random part of `spread` first, so that
+/// a thousand of them don't ask at once.
+priv fn tell(topic: str) needs { http.SseHub } {
+    let readers = http.SseHub.subscriber_count(topic)
+    if readers > 0 { let _ = http.SseHub.publish(topic, http.SseFrame { event: "changed", data: "${readers * SPREAD_MS}" }) }
+}
+
+/// Waits for changes until cancelled, on a connection of its own.
+priv fn keep_listening(url: str) needs { http.SseHub, std.Log, std.tasks.Tasks, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, crypto.Crypto, tls.Tls } {
+    scope {
+        let token = std.tasks.scope_token()
+        let missed = false
+        while !token.is_cancelled() {
+            try { listen_once(url, token, missed)? } catch {
+                _ => if !missed { std.Log.log(.Warn, "hemo.live", "can't listen for changes, so open pages don't update until the database is back", []) }
+            }
+            missed = true
+            for _ in 0..20 { if !token.is_cancelled() { std.sys.Clock.sleep(std.time.millis(50)) } }
+        }
+    }
+}
+
+priv fn listen_once(url: str, token: std.tasks.CancelToken, missed: bool) needs { http.SseHub, std.Log, std.tasks.Tasks, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, crypto.Crypto, tls.Tls } fails { pg.Error } {
+    let conn = pg.connect(pg.Config.from_url(url)?)?
+    defer pg.Conn.close(move conn)
+    conn.listen(CHANNEL)?
+    if missed { tell(EVERYONE) }
+    let quiet: u64 = 0
+    while !token.is_cancelled() {
+        while conn.poll_notification()? is .Some(n) { tell(n.payload) }
+        std.sys.Clock.sleep(std.time.millis(50))
+        quiet += 1
+        // A connection that died without a word is found only by using it.
+        if quiet % 600 == 0 { let _ = conn.simple_query("SELECT 1")? }
+    }
+}
+
+/// `<div id="posts" data-live="/posts/live">` is replaced by the same part of the page, fetched
+/// again, when that stream says so. Hidden tabs hold no connection, and catch up when shown.
+priv const LIVE_JS: str = r#"(() => {
+  const streams = new Map();
+  let timer, running = false, again = false;
+  const parts = () => [...document.querySelectorAll("[data-live][id]")];
+
+  const refresh = async () => {
+    timer = undefined;
+    if (running) { again = true; return; }
+    running = true;
+    try {
+      const answer = await fetch(location.href, { headers: { Accept: "text/html" }, signal: AbortSignal.timeout(10000) });
+      if (answer.ok && !answer.redirected) {
+        const page = new DOMParser().parseFromString(await answer.text(), "text/html");
+        for (const part of parts()) {
+          const fresh = page.getElementById(part.id);
+          if (!fresh || fresh.isEqualNode(part)) continue;
+          // Replacing what someone is typing in, or has reached with the keyboard, would lose their place.
+          if (part.contains(document.activeElement)) part.addEventListener("focusout", () => soon(0), { once: true });
+          else part.replaceChildren(...fresh.childNodes);
+        }
+      } else if (answer.status >= 500) soon(5000);
+    } catch { soon(5000); }
+    running = false;
+    if (again) { again = false; soon(0); }
+  };
+  // At most one a second, however many changes there are.
+  let last = 0;
+  const soon = (spread) => {
+    timer ??= setTimeout(() => { last = Date.now(); refresh(); }, Math.max(last + 1000 - Date.now(), Math.random() * spread));
+  };
+
+  const open = (url, tries = 0) => {
+    const source = new EventSource(url);
+    const entry = { source };
+    streams.set(url, entry);
+    source.onopen = () => { tries = 0; soon(0); };
+    source.addEventListener("changed", (e) => soon(Number(e.data) || 0));
+    // The browser gives up after an answer such as 502, and comes back with everyone else after a deploy.
+    source.onerror = () => {
+      source.close();
+      entry.timer = setTimeout(() => open(url, tries + 1), 1000 + Math.random() * Math.min(4000 * 2 ** tries, 60000));
+    };
+  };
+  const close = () => {
+    for (const { source, timer } of streams.values()) { source.close(); clearTimeout(timer); }
+    streams.clear();
+  };
+  const start = () => {
+    close();
+    if (document.visibilityState === "visible") for (const url of new Set(parts().map((part) => part.dataset.live))) open(url);
+  };
+  addEventListener("visibilitychange", start);
+  addEventListener("pagehide", close);
+  addEventListener("pageshow", (e) => { if (e.persisted) start(); });
+  start();
+})();
+"#

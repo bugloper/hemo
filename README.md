@@ -28,8 +28,10 @@ cp .env.example .env               # then set the two database URLs
 hemo generate scaffold Post title:str 'body:str?'
 hemo db create && hemo db migrate
 hemo test
-hemo server                        # http://127.0.0.1:3000/posts
+hemo dev                           # http://127.0.0.1:3000/posts
 ```
+
+`hemo dev` builds and starts the app again after each change. If a change doesn't compile, it shows why and keeps the last version running. `hemo server` runs it once.
 
 `hemo new` copies the framework into the app, so the binary must stay in this checkout's `bin/`.
 
@@ -44,6 +46,8 @@ blood pkg lock && hemo db migrate && hemo test
 ```
 
 `hemo update` replaces only `vendor/hemo`. It first asks you to commit that folder, so git can show what changed and bring it back.
+
+To keep hemo out of your repository, make the app with `hemo new blog --git`. Its `package.blood` then names a commit of hemo on GitHub, `package.lock` holds the hash of what was fetched, and `hemo update` moves it to the commit your `hemo` command was built from. Building needs the network the first time.
 
 ## Controllers
 
@@ -72,6 +76,23 @@ pub layer Posts.Live: Posts {
 Every route needs `body_plan: .Worker`. Without it an action would block the event loop, so hemo refuses to start and names the route.
 
 `hemo.Current.request_id()` returns the request's ID inside an action that declares `needs { hemo.Current }`.
+
+## Languages
+
+Write what your app says as a struct, with one value for each language:
+
+```blood
+pub struct Texts { pub welcome: str, pub sign_in: str }
+
+pub fn texts() -> Texts needs { hemo.Current } {
+    match hemo.Current.language(["en", "de"]) {
+        "de" => Texts { welcome: "Willkommen", sign_in: "Anmelden" },
+        _ => Texts { welcome: "Welcome", sign_in: "Sign in" },
+    }
+}
+```
+
+If a language lacks a text, the app doesn't compile. `hemo.Current.language` picks the one that the reader's browser prefers, or the first. A job has no reader, so save the language with the user and choose by that. hemo's own error messages are in English.
 
 ## Your API for others
 
@@ -147,6 +168,41 @@ fn create(req: http.Request) -> http.Response fails { hemo.Error } {
 
 Not there yet: pages for errors such as 404, which are still JSON, and pages for `hemo generate auth`.
 
+### Pages that change by themselves
+
+Someone adds a post, and everyone looking at the list sees it. Say what changed:
+
+```blood
+let item = hemo.create<Post, PostInput>(input)?
+hemo.changed("posts")?      // in a transaction, this happens when it commits
+```
+
+Add a stream that waits for it. Like any action, it can check who is asking first:
+
+```blood
+@http.get(path: "/live", body_plan: .Worker)
+fn live() -> http.Response fails { hemo.Error }
+
+fn live() -> http.Response fails { hemo.Error } { hemo.live(["posts"])? }
+```
+
+Then mark the part of the page that shows it, which needs an `id`, and load the script in the layout:
+
+```html
+<script src="/hemo/live.js" defer></script>
+<div id="posts" data-live="/posts/live">...</div>
+```
+
+The page fetches itself again and replaces that part. Your views stay the only place that makes HTML.
+
+- **The stream says that something changed, never what.** So a page shows only what its reader may see, and someone who has logged out learns nothing from a stream that is still open.
+- **It catches up** after a deploy, a lost connection or a hidden tab. Hidden tabs hold no connection.
+- **A part isn't replaced while the focus is in it,** so nobody loses what they are typing.
+- **Many readers** spread their requests: with 1,000 of them, over two seconds.
+- **Your own scripts** can use the same stream: `new EventSource("/posts/live").addEventListener("changed", ...)`.
+
+It works across all processes that share a database, and needs one. Each process uses one connection more than `HEMO_DB_POOL`. There are no WebSockets: Blood can accept one, but has nothing yet to run it with on the server.
+
 ## Data
 
 Models are plain structs. Queries run only when you ask, and there is no lazy loading.
@@ -161,7 +217,17 @@ hemo.update<Post, i64, PostInput>(id, input)?               // also sets updated
 hemo.update_locked<Post, i64, PostInput>(id, version, input)?  // 409 if someone else changed it
 hemo.delete<Post, i64>(id)?
 hemo.preload<Comment>(Comment.c().post_id, ids, |c| c.post_id)?  // one query, grouped by parent
+hemo.find_all<Post>(ids, |p| p.id)?                          // one query, by id
 ```
+
+`hemo generate model Comment post:references body:str` also connects the two models, if the app has a `Post`:
+
+```blood
+comment.post()?                                             // its Post
+post.comments().order(sql.desc(Comment.c().id)).limit(5).load()?
+```
+
+Each call is one query. For a whole list use `find_all` or `preload`, and one query does for all of it.
 
 `where` checks the value's type against the column when compiling. `sql.gt` and the other `sql.*` conditions don't. Values are always sent as parameters, never as SQL text. For anything else, write `sql"..."` and turn its failure into a response with `hemo.Error.from_sql(e)`.
 
@@ -252,11 +318,17 @@ match job.name {
 hemo.deliver(hemo.Message { to: user.email, subject: "Hello", text: "..." })?
 ```
 
+`hemo generate mail Welcome` writes `welcome_mail(to)` in `app/mails/`, with a text version, an HTML version and the layout that all your emails share. To attach files of up to 10 MB together:
+
+```blood
+attachments: [hemo.MailFile.new("invoice.pdf", "application/pdf", bytes)]
+```
+
 This sends through a job. Set `SMTP_URL` and `MAIL_FROM`; without them development writes the message to the log, and in production the job fails. Make links with `hemo.Current.link("/path")`, which uses `APP_URL`.
 
 - **The connection is always encrypted** and the mail server must support TLS 1.3. There is no fallback, except to a mail server on the same machine.
-- **Plain text only,** one recipient per message, and no attachments.
-- **The message is in the database until it is sent,** including any reset link in it.
+- **One recipient per message.**
+- **The message is in the database until it is sent,** including its files and any reset link in it.
 
 ## Files
 
@@ -381,7 +453,7 @@ Read from the environment, then `.env`, then these defaults:
 |---|---|---|
 | `HEMO_ENV` | `development` | `development`, `test` or `production`. Production logs JSON and sends HSTS |
 | `HOST`, `PORT` | `127.0.0.1`, `3000` | IPv4 address and port |
-| `DATABASE_URL` | none | Required once the app has migrations |
+| `DATABASE_URL` | none | Required once the app has migrations. See [below](#a-database-on-another-machine) if it isn't on this machine |
 | `TEST_DATABASE_URL` | none | Tests create and drop schemas here |
 | `HEMO_DB_POOL` | `8` | Most database connections |
 | `HEMO_DB_TIMEOUT_MS` | `5000` | Postgres cancels slower statements. `0` turns this off |
@@ -403,6 +475,16 @@ Read from the environment, then `.env`, then these defaults:
 | `SENTRY_DSN` | none | Where to send errors as well: `https://KEY@HOST/PROJECT` |
 | `HEMO_RELEASE` | none | The running version, shown on issues. A deploy sets it |
 | `HEMO_DRAIN_MS` | `10000` | How long open requests get at shutdown |
+
+### A database on another machine
+
+Add `?sslmode=verify-full`, so that the connection is encrypted and only the right server is accepted. Many providers sign certificates themselves. Download theirs and name the file too:
+
+```
+DATABASE_URL=postgres://user:password@host:5432/app?sslmode=verify-full&sslrootcert=db-ca.crt
+```
+
+hemo then trusts only that authority for the database. The server must support TLS 1.3. Without `sslmode`, a server that offers no encryption gets a plain connection.
 
 Running a Linux app without `hemo setup`? Also set `MALLOC_MMAP_THRESHOLD_=1048576` in its real environment, not in `.env`. Without it, each worker keeps about 19 MB after hashing a password.
 
