@@ -163,3 +163,9 @@ Made while adding F2, not reviewed:
 101. **The description is a file, not a route.** An app shouldn't publish a map of itself without being asked.
 102. **Limits are counted in memory.** Counting in Postgres would cost a write for each request, including the ones a limit is there to refuse. Password attempts stay in Postgres, where a restart doesn't forget them.
 103. **Other sites never get cookies.** Then a listed site that is broken into can't act as your signed-in users.
+
+Made while adding F3, not reviewed:
+
+104. **Live pages fetch themselves again.** Sending HTML or data over the stream would need a second check of who may see it, for each reader and each change.
+105. **Changes travel through Postgres `NOTIFY`.** It reaches every process, and obeys transactions. Redis would be one more thing to run.
+106. **No WebSockets for now.** Writing a WebSocket server in hemo would mean owning a security-sensitive protocol that belongs in Blood.

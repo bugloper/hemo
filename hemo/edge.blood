@@ -112,7 +112,7 @@ priv fn default_header(mut head: http.ResponseHead, name: str, value: str) {
 }
 
 /// The reactor side. It answers health checks itself, so they work while every worker is busy.
-pub layer Edge: http.Exchange needs { App, Boot, Guard, Readiness, StaticFiles, Console, Recorder, std.Log, std.sys.Clock } {
+pub layer Edge: http.Exchange needs { App, Boot, Guard, Readiness, StaticFiles, Console, Recorder, http.SseHub, std.Log, std.sys.Clock } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         App.routes(mut b)?
         b.add_with_plan(.Get, "/up", UP_ID, .Discard)?
@@ -123,17 +123,19 @@ pub layer Edge: http.Exchange needs { App, Boot, Guard, Readiness, StaticFiles, 
     }
 
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
-        .Reply(match meta.route_id {
+        outcome_of(match meta.route_id {
             UP_ID => http.Response.text(200, "ok"),
             READY_ID => if Readiness.ready() { http.Response.text(200, "ready") } else { http.Response.text(503, "not ready") },
             METRICS_ID => Console.admit(req) ?? metrics_response(),
             id if is_static(id) => static_file(context_of(Boot.id(), Boot.env(), Boot.url(), meta), req),
+            LIVE_JS_ID => http.Response.text(200, LIVE_JS.clone()).with_content_type("text/javascript; charset=utf-8").with_header("Cache-Control", "max-age=3600"),
             BROWSER_JS_ID | REPORT_ID => browser(context_of(Boot.id(), Boot.env(), Boot.url(), meta), meta.route_id, req),
             _ => answer(Boot.id(), Boot.env(), Boot.url(), meta, mut req),
         })
     }
 
     fn on_send(meta: http.RequestMeta, mut head: http.ResponseHead) {
+        join_topics(meta.conn_id, mut head)
         // `answer` has already set the id on anything it logged. A failure without one was refused
         // by the server itself (overload, body too large, bad request), so it is logged here.
         if head.header("X-Request-Id") is .None {

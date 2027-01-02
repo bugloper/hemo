@@ -51,7 +51,7 @@ fn from_site(move req: http.TestReq, site: str) -> http.TestRes needs { http.Exc
 fn allowed(r: http.TestRes) -> str { (r.header("Access-Control-Allow-Origin") ?? "").to_owned() }
 
 test "other sites: one that is listed can read and write, without cookies, and others can't" {
-    provide { DemoApp, Friend, Recorder.None, Console.Closed, StaticFiles.None, std.Log.Null, std.sys.Clock.Fixed, Readiness.Always, Boot.Test, Edge } {
+    provide { DemoApp, Friend, Recorder.None, Console.Closed, StaticFiles.None, std.Log.Null, std.sys.Clock.Fixed, http.SseHub.None, Readiness.Always, Boot.Test, Edge } {
         let friend = "https://friend.test"
         let ask = from_site(http.TestReq.options("/hello").header("Access-Control-Request-Method", "POST"), friend)
         assert ask.status == 204 && allowed(ask) == friend
