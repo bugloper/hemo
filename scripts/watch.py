@@ -21,8 +21,10 @@ async def page(i):
             if b" 200 " not in head.split(b"\r\n")[0]: raise OSError(head.split(b"\r\n")[0].decode())
             opened[i] += 1
             is_open.add(i)
-            while line := await r.readline():
+            # The last chunk is empty. Caddy ends a stream with it, and keeps the connection.
+            while (line := await r.readline()) not in (b"", b"0\r\n"):
                 if line.startswith(b"event: changed") or line.startswith(b"event:changed"): heard.add(i)
+            w.close()
         except (OSError, asyncio.IncompleteReadError) as e: refused[str(e)[:60]] += 1
         is_open.discard(i)
         await asyncio.sleep(1 + random.random() * 4)
@@ -40,8 +42,10 @@ async def main():
     done = asyncio.Event()
     asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, done.set)
     await done.wait()
-    # The last ones to lose their stream wait up to five seconds.
+    # The last ones to lose their stream wait up to five seconds, and longer if they were refused.
     await asyncio.sleep(8)
+    waited = time.time()
+    while len(is_open) < PAGES and time.time() - waited < 30: await asyncio.sleep(0.05)
     heard.clear()
     began = time.time()
     await asyncio.to_thread(change)
