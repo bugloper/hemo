@@ -1,9 +1,10 @@
-"""Sends requests to https://shop.localhost on this machine for some seconds, and fails if any fail.
+"""Sends requests to https://shop.localhost on this machine until SIGTERM, and fails if any fail.
 
-With a second argument it also reads from that host, another site on the same server."""
-import collections, http.client, socket, ssl, sys, threading, time
+With an argument it also reads from that host, another site on the same server."""
+import collections, http.client, signal, socket, ssl, sys, threading
 
-end = time.time() + float(sys.argv[1])
+done = threading.Event()
+signal.signal(signal.SIGTERM, lambda *_: done.set())
 seen, beside = collections.Counter(), collections.Counter()
 context = ssl.create_default_context()
 context.check_hostname = False
@@ -18,7 +19,7 @@ def connect(host):
 
 def work(host="shop.localhost", path="/posts", count=seen):
     c, n = connect(host), 0
-    while time.time() < end:
+    while not done.is_set():
         n += 1
         method = "POST" if count is seen and n % 20 == 0 else "GET"
         try:
@@ -32,7 +33,7 @@ def work(host="shop.localhost", path="/posts", count=seen):
 
 
 threads = [threading.Thread(target=work) for _ in range(12)]
-threads += [threading.Thread(target=work, args=(host, "/", beside)) for host in sys.argv[2:] for _ in range(4)]
+threads += [threading.Thread(target=work, args=(host, "/", beside)) for host in sys.argv[1:] for _ in range(4)]
 for t in threads: t.start()
 for t in threads: t.join()
 print(dict(seen))

@@ -1,8 +1,8 @@
-"""Keeps 1,000 pages open on https://shop.localhost for some seconds, as /hemo/live.js does: a stream
+"""Keeps 1,000 pages open on https://shop.localhost until SIGTERM, as /hemo/live.js does: a stream
 that closes is opened again. At the end every page must still hear of a change."""
-import asyncio, collections, http.client, random, resource, socket, ssl, sys, time
+import asyncio, collections, http.client, random, resource, signal, socket, ssl, sys, time
 
-PAGES, seconds = 1000, float(sys.argv[1])
+PAGES = 1000
 most_files = resource.getrlimit(resource.RLIMIT_NOFILE)[1]
 resource.setrlimit(resource.RLIMIT_NOFILE, (min(8000, most_files), most_files))
 context = ssl.create_default_context()
@@ -37,13 +37,17 @@ def change():
 
 async def main():
     tasks = [asyncio.create_task(page(i)) for i in range(PAGES)]
-    await asyncio.sleep(seconds)
+    done = asyncio.Event()
+    asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, done.set)
+    await done.wait()
+    # The last ones to lose their stream wait up to five seconds.
+    await asyncio.sleep(8)
     heard.clear()
     began = time.time()
     await asyncio.to_thread(change)
     while len(heard) < PAGES and time.time() - began < 10: await asyncio.sleep(0.05)
     print(f"pages: {len(is_open)} open, {len(heard)} heard of the change within {time.time() - began:.2f} s, opened {sum(opened.values())} times, refused {dict(refused)}")
     for t in tasks: t.cancel()
-    return len(heard) == PAGES and sum(opened.values()) >= 2 * PAGES
+    return len(heard) == PAGES and min(opened.values()) >= 2
 
 sys.exit(0 if asyncio.run(main()) else 1)

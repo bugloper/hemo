@@ -119,9 +119,9 @@ site -H "Origin: https://shop.localhost" -d title=Hi -o /dev/null -w '%{http_cod
 head -c 300000 /dev/urandom > ../upload
 site -F "file=@../upload" https://shop.localhost/uploads; echo
 
-python3 "$root/scripts/load.py" 40 ${shared:+client.localhost} > ../load.log &
+python3 "$root/scripts/load.py" ${shared:+client.localhost} > ../load.log &
 load=$!
-python3 "$root/scripts/watch.py" 50 > ../watch.log &
+python3 "$root/scripts/watch.py" > ../watch.log &
 watch=$!
 git -c user.name=ci -c user.email=ci@localhost commit -q --allow-empty -m two
 "$hemo" deploy production
@@ -137,6 +137,7 @@ if ssh -o UserKnownHostsFile=infra/.state/known_hosts "$admin@127.0.0.1" sudo he
 grep -q "isn't a release" ../evil.log || fail "an archive with a link was refused for another reason"
 # The hardened sandbox doesn't even start it, because it's a shell script.
 [ -n "$hardened" ] || grep -q "I am broken" ../broken.log || fail "a broken release's output wasn't shown"
+kill "$load" "$watch"
 wait "$load" || { cat ../load.log; fail "requests were lost"; }
 cat ../load.log
 wait "$watch" || { cat ../watch.log; fail "open pages didn't survive the deploys"; }
