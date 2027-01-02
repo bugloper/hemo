@@ -25,6 +25,22 @@ blood pkg lock
 "$hemo" generate scaffold Note book:references text:str --html
 echo "User-agent: *" > public/robots.txt
 "$hemo" generate auth
+"$hemo" generate mail Welcome
+cat > app/models/note_tests.blood <<'BLOOD'
+namespace smoke
+
+test "a note's book, and a book's notes" {
+    provide { hemo.TestPlatform } {
+        let url = hemo.test_url()?
+        provide { hemo.TestDatabase(url, migrations()), hemo.Db } {
+            let book = hemo.create<Book, BookInput>(BookInput { title: "Dune", pages: .None, rating: .None, done: false, lent: .None })?
+            let note = hemo.create<Note, NoteInput>(NoteInput { book_id: book.id, text: "sand" })?
+            assert note.book()?.title == "Dune" && book.notes().count()? == 1
+            hemo.deliver(welcome_mail("a@example.com"))?
+        }
+    }
+}
+BLOOD
 # GNU and BSD sed disagree about -i.
 sed 's|fn limits() -> Vec<hemo.Limit> { \[\] }|fn limits() -> Vec<hemo.Limit> { [hemo.Limit { route: "GET /", most: 20, seconds: 60 }] }|' app/app.blood > ../app.blood
 mv ../app.blood app/app.blood

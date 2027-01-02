@@ -16,7 +16,7 @@ Status: **"now" exists; P2 to P7 are planned, accepted on 2027-01-01 and not bui
 | Command | | |
 |---|---|---|
 | `new`, `update`, `generate ...`, `db ...`, `server`, `routes`, `openapi`, `test`, `profile`, `observe` | now | |
-| `dev` | F | The server, restarted when a file changes |
+| `dev` | now | The server, started again after every change that compiles |
 | `build arm64\|x64` | now | Makes a release and prints its digest. Changes nothing else |
 | `ci` | P4 | Everything a pipeline checks: tests, formatting, secrets, vulnerabilities |
 
@@ -46,10 +46,10 @@ Status: **"now" exists; P2 to P7 are planned, accepted on 2027-01-01 and not bui
 | Command | | |
 |---|---|---|
 | `secrets set`, `secrets list` | now | |
-| `secrets get ENV NAME` | P2 | On a terminal only, after asking, and recorded |
-| `secrets history`, `secrets undo` | P2 | Versions by number and date, never values |
-| `secrets rotate ENV NAME` | P2 | Where hemo knows how: the database password first |
-| `secrets revoke`, `secrets audit` | P2 | |
+| `secrets get ENV NAME` | now | On a terminal only, after asking, and recorded |
+| `secrets history`, `secrets undo` | now | Versions by number and date, never values |
+| `secrets rotate ENV DATABASE_URL` | now | The database password, without downtime |
+| `secrets revoke ENV NAME` | now | Removes it, also from earlier versions. `history` shows what `audit` was planned for |
 | `secrets edit ENV` | P2 | The encrypted file in Git, through SOPS |
 
 ## Backups and recovery

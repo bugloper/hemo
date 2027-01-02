@@ -25,6 +25,14 @@ pub layer Db: sql.Db needs { Database } {
     fn run_savepoint(tx_id: u64, op: sql.SavepointOp, seq: u64) fails { sql.Error } { Database.run_savepoint(tx_id, op, seq)? }
 }
 
+/// Who may sign the database's certificate: the one authority in `ca`, or those this machine trusts.
+priv layer DatabaseRoots(ca: str): std.sys.TlsRoots needs { std.sys.TlsRoots } {
+    fn system_roots() -> std.sys.RootSource fails { std.sys.IoError } {
+        if !ca.is_empty() { return .Pem { bytes: std.bytes.Bytes.from_vec(std.bytes.of_str(ca)) } }
+        std.sys.TlsRoots.system_roots()?
+    }
+}
+
 /// Opens a pool without connecting; connections are made when first used.
 priv fn open_pool(url: str, options: str, max_size: u64, database: Option<str> = .None) -> sql.pg.Pool fails { sql.Error } {
     let c = pg.Config.from_url(url) catch { _ => fail sql.Error.Connection }
@@ -72,13 +80,13 @@ pub layer Database.Live(settings: Settings): Database needs { Recorder, std.Log,
     let pool: Option<sql.pg.Pool> = open_live(settings)
     defer close_live(move pool)
 
-    fn run(tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val], stmt_id: u64) -> sql.BatchOut fails { sql.Error } { match pool { .Some(p) => provide { sql.pg.Pooled(p) } { let started = std.sys.Clock.now(); timed(p, s, started, try sql.Db.run(tx, kind, s, params, stmt_id))? }, .None => fail sql.Error.Connection } }
-    fn run_batch(tx: sql.TxScope, ops: [sql.BatchOp]) -> Vec<sql.BatchOut> fails { sql.Error } { match pool { .Some(p) => provide { sql.pg.Pooled(p) } { let started = std.sys.Clock.now(); timed(p, "(${ops.len()} statements together)", started, try sql.Db.run_batch(tx, ops))? }, .None => fail sql.Error.Connection } }
-    fn exec_script(s: str) fails { sql.Error } { match pool { .Some(p) => provide { sql.pg.Pooled(p) } { sql.Db.exec_script(s) catch { e => fail noted(p, e) } }, .None => fail sql.Error.Connection } }
-    fn begin(mode: sql.TxMode) -> u64 fails { sql.Error } { match pool { .Some(p) => provide { sql.pg.Pooled(p) } { sql.Db.begin(mode) catch { e => fail noted(p, e) } }, .None => fail sql.Error.Connection } }
-    fn commit(tx_id: u64) fails { sql.Error } { match pool { .Some(p) => provide { sql.pg.Pooled(p) } { sql.Db.commit(tx_id) catch { e => fail noted(p, e) } }, .None => fail sql.Error.Connection } }
-    fn rollback(tx_id: u64) fails { sql.Error } { match pool { .Some(p) => provide { sql.pg.Pooled(p) } { sql.Db.rollback(tx_id) catch { e => fail noted(p, e) } }, .None => fail sql.Error.Connection } }
-    fn run_savepoint(tx_id: u64, op: sql.SavepointOp, seq: u64) fails { sql.Error } { match pool { .Some(p) => provide { sql.pg.Pooled(p) } { sql.Db.run_savepoint(tx_id, op, seq) catch { e => fail noted(p, e) } }, .None => fail sql.Error.Connection } }
+    fn run(tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val], stmt_id: u64) -> sql.BatchOut fails { sql.Error } { match pool { .Some(p) => provide { DatabaseRoots(settings.database_ca), sql.pg.Pooled(p) } { let started = std.sys.Clock.now(); timed(p, s, started, try sql.Db.run(tx, kind, s, params, stmt_id))? }, .None => fail sql.Error.Connection } }
+    fn run_batch(tx: sql.TxScope, ops: [sql.BatchOp]) -> Vec<sql.BatchOut> fails { sql.Error } { match pool { .Some(p) => provide { DatabaseRoots(settings.database_ca), sql.pg.Pooled(p) } { let started = std.sys.Clock.now(); timed(p, "(${ops.len()} statements together)", started, try sql.Db.run_batch(tx, ops))? }, .None => fail sql.Error.Connection } }
+    fn exec_script(s: str) fails { sql.Error } { match pool { .Some(p) => provide { DatabaseRoots(settings.database_ca), sql.pg.Pooled(p) } { sql.Db.exec_script(s) catch { e => fail noted(p, e) } }, .None => fail sql.Error.Connection } }
+    fn begin(mode: sql.TxMode) -> u64 fails { sql.Error } { match pool { .Some(p) => provide { DatabaseRoots(settings.database_ca), sql.pg.Pooled(p) } { sql.Db.begin(mode) catch { e => fail noted(p, e) } }, .None => fail sql.Error.Connection } }
+    fn commit(tx_id: u64) fails { sql.Error } { match pool { .Some(p) => provide { DatabaseRoots(settings.database_ca), sql.pg.Pooled(p) } { sql.Db.commit(tx_id) catch { e => fail noted(p, e) } }, .None => fail sql.Error.Connection } }
+    fn rollback(tx_id: u64) fails { sql.Error } { match pool { .Some(p) => provide { DatabaseRoots(settings.database_ca), sql.pg.Pooled(p) } { sql.Db.rollback(tx_id) catch { e => fail noted(p, e) } }, .None => fail sql.Error.Connection } }
+    fn run_savepoint(tx_id: u64, op: sql.SavepointOp, seq: u64) fails { sql.Error } { match pool { .Some(p) => provide { DatabaseRoots(settings.database_ca), sql.pg.Pooled(p) } { sql.Db.run_savepoint(tx_id, op, seq) catch { e => fail noted(p, e) } }, .None => fail sql.Error.Connection } }
 }
 
 /// For tests that must not touch a database: every query fails.

@@ -163,3 +163,26 @@ Made while adding F2, not reviewed:
 101. **The description is a file, not a route.** An app shouldn't publish a map of itself without being asked.
 102. **Limits are counted in memory.** Counting in Postgres would cost a write for each request, including the ones a limit is there to refuse. Password attempts stay in Postgres, where a restart doesn't forget them.
 103. **Other sites never get cookies.** Then a listed site that is broken into can't act as your signed-in users.
+
+Made while adding F3, not reviewed:
+
+104. **Live pages fetch themselves again.** Sending HTML or data over the stream would need a second check of who may see it, for each reader and each change.
+105. **Changes travel through Postgres `NOTIFY`.** It reaches every process, and obeys transactions. Redis would be one more thing to run.
+106. **No WebSockets for now.** Writing a WebSocket server in hemo would mean owning a security-sensitive protocol that belongs in Blood.
+
+Made while adding F4, not reviewed:
+
+107. **Translations are Blood structs, not files of strings.** The compiler then finds every text that is missing, and there is no format to learn. The cost is that a translator edits source code.
+108. **`hemo dev` is a small shell script,** like `hemo observe`. Blood has no watch mode. It looks for newer files twice a second.
+109. **Attachments are kept in the job** rather than as references to stored files, so an email doesn't change if its file does.
+
+Made while adding F5, not reviewed:
+
+110. **Copying hemo into the app stays the default.** It works offline, and hemo is young enough that people will want to read and change it. `--git` is for those who don't.
+111. **`--git` pins a commit, not a branch or a version,** so a build today and one next year get the same code. There is no released version to name yet.
+
+Made while adding P2, not reviewed:
+
+112. **The database password changes by taking turns between two logins,** `app` and `app-2`. Postgres has one password per login, so changing it in place would break the release that is still serving. The second login acts as the first, which goes on owning everything.
+113. **Undo leaves the database password alone,** because the database no longer takes the older one.
+114. **There is no `secrets audit`.** Reads, changes and starts are in one history. It is kept on the server, so someone with full control of it can erase it.

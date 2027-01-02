@@ -6,7 +6,7 @@ priv const VERSION: str = "0.1.0"
 priv const USAGE: str = """
 usage: hemo <command>
 
-  new PATH                    create an app
+  new PATH [--git]            create an app (--git: get hemo from GitHub instead of a copy in it)
   update                      give this app the version of hemo that this command came with
   generate controller NAME    add a controller and mount it
   generate scaffold NAME FIELDS...
@@ -15,11 +15,13 @@ usage: hemo <command>
                               the same as pages with forms, for browsers
   generate model NAME FIELDS...
                               add a model and its table
+  generate mail NAME          add an email with a text and an HTML version
   generate auth               add sign up, login, password reset, email verification, API tokens and roles
   generate migration NAME     add an empty schema change
   db create|drop              create or delete this app's databases
   db migrate|rollback|status  change or show the schema
   server                      build and run the app
+  dev                         the same, and again after every change that compiles
   routes                      print the route table
   openapi                     write openapi.json, which describes the API for other programs
   test [ARGS...]              run the app's tests (arguments go to `blood test`)
@@ -46,6 +48,12 @@ usage: hemo <command>
   secrets set ENV NAME [--backup]
                               set a secret; restart to use it (--backup: only backups see it)
   secrets list ENV            show the names of secrets
+  secrets history ENV         who changed or read which secret, and what each release started with
+  secrets undo ENV [VERSION]  go back to the secrets before the last change
+  secrets get ENV NAME        show one secret, which is written down
+  secrets revoke ENV NAME     remove a secret, also from the earlier versions
+  secrets rotate ENV DATABASE_URL
+                              give the database a new password, without stopping the app
   health ENV                  check the app, database, disk, memory, certificate, last backup and site
                               (exits with 1 if one needs attention)
   audit ENV [--markdown]      check the server's security, without changing anything
@@ -93,6 +101,15 @@ priv fn framework_dir() -> str needs { std.sys.Process } fails { std.sys.IoError
     std.path.join(std.path.parent(std.path.parent(exe) ?? "") ?? "", "hemo")
 }
 
+/// The commit this command was built from, if anyone can get it from GitHub.
+priv fn published_commit() -> str needs { std.sys.Process, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    let here = checkout()?
+    if !capture(["git", "-C", here.clone(), "status", "--porcelain", "--", "hemo"])?.is_empty() { fail Refused { why: "the hemo checkout at $here has changes that aren't on GitHub" } }
+    let commit = capture(["git", "-C", here.clone(), "rev-parse", "HEAD"])?
+    if capture(["git", "-C", here.clone(), "branch", "-r", "--contains", commit.clone()])?.is_empty() { fail Refused { why: "the hemo checkout at $here is at a commit that isn't on GitHub; push it, or run `git pull` there" } }
+    commit
+}
+
 priv fn report(files: Vec<str>) needs { std.sys.Stdio } fails { std.sys.IoError } {
     for f in files { std.sys.Stdio.write_out("  create  $f\n")? }
 }
@@ -106,7 +123,17 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs,
                 std.sys.Stdio.write_out("\nnext: cd ${args[1]} && blood pkg lock && hemo test && hemo server\n")?
                 0
             }
-            "update" if args.len() == 1 => {
+            "new" if args.len() == 3 && args[2] == "--git" => {
+                report(new_app(args[1], framework_dir()?, .Some(published_commit()?))?)?
+                std.sys.Stdio.write_out("\nnext: cd ${args[1]} && blood pkg lock && hemo test && hemo server\n")?
+                0
+            }
+            "update" if args.len() == 1 => if uses_git()? {
+                let now = published_commit()?
+                let old = repin(now)?
+                std.sys.Stdio.write_out(if old == now { "already at $now\n" } else { "  update  package.blood: $old to $now\n\nnext: blood pkg lock && hemo db migrate && hemo test\n" })?
+                0
+            } else {
                 // So that the old copy, and any change made to it, can be brought back.
                 if capture(["git", "ls-files", "--", "vendor/hemo/package.blood"])?.is_empty() || !capture(["git", "status", "--porcelain", "--", "vendor/hemo"])?.is_empty() {
                     fail Refused { why: "commit vendor/hemo to git first, so that you can see what the update changes and undo it" }
@@ -119,11 +146,13 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs,
             "generate" | "g" if args.len() == 3 && args[1] == "controller" => { report(new_controller(args[2])?)?; 0 }
             "generate" | "g" if args.len() == 2 && args[1] == "auth" => { report(new_auth()?)?; 0 }
             "generate" | "g" if args.len() == 3 && args[1] == "migration" => { report(new_migration(args[2])?)?; 0 }
+            "generate" | "g" if args.len() == 3 && args[1] == "mail" => { report(new_mail(args[2])?)?; 0 }
             "generate" | "g" if args.len() >= 3 && args[1] == "model" => { report(new_model(args[2], args[3..args.len()])?)?; 0 }
             "generate" | "g" if args.len() >= 4 && args[1] == "scaffold" && args[args.len() - 1] == "--html" => { report(new_pages(args[2], args[3..args.len() - 1])?)?; 0 }
             "generate" | "g" if args.len() >= 3 && args[1] == "scaffold" => { report(new_scaffold(args[2], args[3..args.len()])?)?; 0 }
             "db" if args.len() == 2 => blood(["run", "--", "db", args[1].clone()]),
             "server" if args.len() == 1 => blood(["run"]),
+            "dev" if args.len() == 1 => program(["sh", std.path.join(checkout()?, "scripts/dev.sh")]),
             "routes" if args.len() == 1 => blood(["run", "--", "routes"]),
             "openapi" if args.len() == 1 => openapi()?,
             "test" => {
@@ -153,7 +182,21 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs,
             "secrets" if args.len() == 3 && args[1] == "list" => on_server(args[2], ["secret-list"])?,
             "secrets" if (args.len() == 4 || (args.len() == 5 && args[4] == "--backup")) && args[1] == "set" => {
                 if !is_plain(args[3], "_") { fail Refused { why: "`${args[3]}` can't be a secret's name" } }
-                on_server(args[2], ["secret-set", if args.len() == 5 { "backup" } else { "app" }, args[3].clone()], std.sys.Stdio.is_tty(0))?
+                on_server(args[2], ["secret-set", if args.len() == 5 { "backup" } else { "app" }, args[3].clone(), who()?], std.sys.Stdio.is_tty(0))?
+            }
+            "secrets" if args.len() == 3 && args[1] == "history" => on_server(args[2], ["secret-history"])?,
+            "secrets" if args.len() == 3 && args[1] == "undo" => on_server(args[2], ["secret-undo", who()?])?,
+            "secrets" if args.len() == 4 && args[1] == "undo" => {
+                if !is_plain(args[3], "") { fail Refused { why: "`${args[3]}` can't be a version" } }
+                on_server(args[2], ["secret-undo", who()?, args[3].clone()])?
+            }
+            "secrets" if args.len() == 4 && (args[1] == "get" || args[1] == "revoke") => {
+                if !is_plain(args[3], "_") { fail Refused { why: "`${args[3]}` can't be a secret's name" } }
+                if args[1] == "get" { show_secret(args[2], args[3])? } else { on_server(args[2], ["secret-revoke", args[3].clone(), who()?])? }
+            }
+            "secrets" if args.len() == 4 && args[1] == "rotate" => {
+                if args[3] != "DATABASE_URL" { fail Refused { why: "hemo can only rotate DATABASE_URL; make a new ${args[3]} where it comes from, then use `hemo secrets set`" } }
+                on_server(args[2], ["secret-rotate", who()?])?
             }
             "health" if args.len() == 2 => health(args[1])?,
             "audit" if args.len() == 2 || (args.len() == 3 && args[2] == "--markdown") => audit(args[1], args.len() == 3)?,

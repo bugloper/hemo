@@ -76,7 +76,7 @@ else
     sql() { runuser -u postgres -- psql -XAtc "$1" 2>/dev/null; }
     timer=$app-backup.timer
 fi
-fact database_role "$(sql "SELECT CASE WHEN rolsuper OR rolcreaterole OR rolbypassrls OR rolreplication THEN 'powerful' ELSE 'ordinary' END FROM pg_roles WHERE rolname = '$app'")"
+fact database_role "$(sql "SELECT CASE WHEN rolsuper OR rolcreaterole OR rolbypassrls OR rolreplication THEN 'powerful' ELSE 'ordinary' END FROM pg_roles WHERE rolname IN ('$app', '$app-2') ORDER BY 1 DESC LIMIT 1")"
 fact database_trust "$(sql "SELECT count(*) FROM pg_hba_file_rules WHERE auth_method = 'trust' AND type <> 'local' AND coalesce(address, '') NOT IN ('127.0.0.1', '::1')")"
 
 fact backup_timer "$(systemctl is-active "$timer" 2>/dev/null)"

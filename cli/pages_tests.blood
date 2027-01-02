@@ -7,9 +7,15 @@ test "an HTML scaffold brings the shared layout once, and lets the app write HTM
         let first = new_pages("BlogPost", ["title:str", "views:i64?", "done:bool?"])?
         assert first.contains("app/views/layout.blood") && first.contains("public/app.css")
         let form = std.sys.Fs.read_text("app/views/blog_posts.blood")?
+        assert !(std.sys.Fs.read_text("app/models/blog_post.blood")?.contains("needs { sql.Db }"))
         assert form.contains("form.text_field(\"title\", \"Title\", true)") && form.contains("New blog post")
         std.sys.write_text("public/app.css", "mine")?
         let second = new_pages("Comment", ["blog_post:references"])?
+        let comment = std.sys.Fs.read_text("app/models/comment.blood")?
+        assert comment.contains("pub fn Comment.blog_post(child: Comment) -> BlogPost ") && comment.contains("pub fn BlogPost.comments(parent: BlogPost) -> hemo.Query<Comment> ")
+        let _ = new_model("Reply", ["comment:references?", "reply:references?", "ghost:references"])?
+        let reply = std.sys.Fs.read_text("app/models/reply.blood")?
+        assert reply.contains("pub fn Reply.comment(child: Reply) -> Option<Comment> ") && reply.contains("pub fn Reply.replies(parent: Reply)") && !reply.contains("Ghost")
         assert !(second.contains("public/app.css")) && std.sys.Fs.read_text("public/app.css")? == "mine"
         assert std.sys.Fs.read_text("app/controllers/comments.blood")?.contains("hemo.exists<BlogPost, i64>(input.blog_post_id)?")
         assert std.sys.Fs.read_text("package.blood")?.split("name: \"html\"").len() == 2

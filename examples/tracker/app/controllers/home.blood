@@ -9,6 +9,6 @@ pub service Home {
     fn index() -> Welcome
 }
 
-pub layer Home.Live: Home {
-    fn index() -> Welcome { Welcome { message: "Welcome to tracker" } }
+pub layer Home.Live: Home needs { hemo.Current } {
+    fn index() -> Welcome { Welcome { message: texts().welcome } }
 }

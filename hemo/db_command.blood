@@ -7,7 +7,7 @@ priv fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$line\
 
 priv fn db_command(verb: str, settings: Settings, migrations: [Migration]) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, crypto.Crypto, tls.Tls } {
     let url = settings.database_url.expose()
-    if !is_database_url(url) { return boot_failed("DATABASE_URL is missing or not a valid postgres:// URL") }
+    if !is_database_url(url) { return boot_failed("DATABASE_URL is missing, isn't a valid postgres:// URL, or names a certificate that can't be read") }
     match verb {
         "create" => for_each_database(settings, .Create),
         "drop" => {
@@ -17,7 +17,7 @@ priv fn db_command(verb: str, settings: Settings, migrations: [Migration]) -> u8
         "migrate" | "rollback" | "status" => {
             let pool = open_pool(url, "", 2) catch { e => return boot_failed("$e") }
             defer pool.close()
-            provide { sql.pg.Pooled(pool) } {
+            provide { DatabaseRoots(settings.database_ca), sql.pg.Pooled(pool) } {
                 try { schema_command(verb, migrations)?; 0 } catch { e => db_failed(pool, e) }
             }
         }
@@ -49,7 +49,7 @@ priv fn for_each_database(settings: Settings, verb: DatabaseVerb) -> u8 needs { 
         let name = pg.Config.from_url(url) catch { _ => return boot_failed("TEST_DATABASE_URL is not a valid postgres:// URL") }
         let pool = open_pool(url, "", 1, .Some("postgres")) catch { e => return boot_failed("$e") }
         defer pool.close()
-        let code = provide { sql.pg.Pooled(pool) } {
+        let code = provide { DatabaseRoots(settings.database_ca), sql.pg.Pooled(pool) } {
             try { create_or_drop(name.database, verb)?; 0 } catch { e => db_failed(pool, e) }
         }
         if code != 0 { return code }

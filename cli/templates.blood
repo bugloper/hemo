@@ -23,6 +23,22 @@ priv const WORKSPACE: str = r#"Workspace {
 }
 "#
 
+/// For an app that gets hemo from GitHub. Each grant is what one of hemo's own packages may use.
+priv const GIT_WORKSPACE: str = r#"Workspace {
+    members: ["."]
+    toolchain: "0.0.28"
+    grants: [
+        Grant { via: ["hemo", "config"], source: .Blood, caps: [.Env, .Fs] }
+        Grant { via: ["hemo", "log"], source: .Blood, caps: [.Clock, .Env, .Fs, .Stdio] }
+        Grant { via: ["hemo", "pg"], source: .Blood, caps: [.Clock, .Fs, .Net, .Random] }
+        Grant { via: ["hemo", "schedule"], source: .Blood, caps: [.Clock] }
+        Grant { via: ["hemo", "sql.pg"], source: .Blood, caps: [.Clock, .Fs, .Net, .Random] }
+        Grant { via: ["hemo", "tls"], source: .Blood, caps: [.Fs] }
+        Grant { via: ["hemo", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
+    ]
+}
+"#
+
 priv const MAIN: str = r#"namespace NAME
 
 pub fn main() -> u8 {
@@ -212,7 +228,7 @@ hemo db create
 hemo generate scaffold Post title:str 'body:str?'
 hemo db migrate
 hemo test
-hemo server                       # http://127.0.0.1:3000/posts
+hemo dev                          # http://127.0.0.1:3000/posts
 ```
 
 - `app/app.blood`: how requests flow.
@@ -867,6 +883,45 @@ summary { padding-block: 0.75rem; cursor: pointer; }
 :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
 .notice { padding: 0.75rem 1rem; border: 1px solid var(--edge); border-radius: 0.25rem; }
 .pages { display: flex; gap: 1rem; margin-block: 1rem; }
+"#
+
+priv const MAIL: str = r#"namespace NAME
+
+/// Send it with `hemo.deliver(FILE_mail(to))?`.
+pub fn FILE_mail(to: str) -> hemo.Message {
+    let content = html"<p>Write it here.</p>"
+    hemo.Message {
+        to: to.clone(),
+        subject: "TITLE",
+        text: "Write it here too, for readers that don't show HTML.",
+        html: .Some(mail_layout("TITLE", content).into_str()),
+    }
+}
+"#
+
+/// Mail programs ignore style sheets, so the styles are on the elements.
+priv const MAIL_LAYOUT: str = r#"namespace NAME
+
+/// The page around every email. Mail programs read only styles that are on the element itself.
+pub fn mail_layout(title: str, content: html.Html) -> html.Html {
+    html"""
+        <!DOCTYPE html>
+        <html lang="en">
+        <head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="color-scheme" content="light dark">
+        <title>$title</title>
+        </head>
+        <body style="margin:0;padding:24px;font:16px/1.5 sans-serif">
+        <div style="max-width:560px;margin:0 auto">
+        <h1 style="font-size:24px">$title</h1>
+        $content
+        </div>
+        </body>
+        </html>
+        """
+}
 "#
 
 priv const VIEWS: str = r#"namespace NAME

@@ -2,7 +2,33 @@
 namespace hemo
 
 @derive(std.Json, Eq, Show)
-pub struct Message { pub to: str, pub subject: str, pub text: str }
+pub struct Message {
+    pub to: str,
+    pub subject: str,
+    /// For readers that don't show HTML, or are asked not to. Always write it.
+    pub text: str,
+    /// The same as a page: `.Some(welcome_mail(user).into_str())`.
+    pub html: Option<str> = .None,
+    pub attachments: Vec<MailFile> = [],
+}
+
+/// A file sent with an email.
+@derive(std.Json, Eq, Show)
+pub struct MailFile { priv name: str, priv content_type: str, priv base64: str }
+
+/// `content_type` is like `application/pdf`. Text must be UTF-8.
+pub fn MailFile.new(name: str, content_type: str, bytes: [u8]) -> MailFile {
+    MailFile { name: name.clone(), content_type: content_type.clone(), base64: std.enc.base64_str(bytes, .Standard) }
+}
+
+/// Most mail servers refuse more than 25 MB, and base64 adds a third.
+priv const MAX_ATTACHED: u64 = 14_000_000
+
+priv fn attached_bytes(m: Message) -> u64 {
+    let sum: u64 = 0
+    for a in m.attachments { sum += a.base64.len() }
+    sum
+}
 
 @derive(Eq, Show)
 pub enum MailError {
@@ -96,10 +122,40 @@ priv fn header_text(s: str) -> str {
     out
 }
 
-/// The whole message. The text is base64, so nothing in it can end the message early.
+/// The whole message. Everything in it is base64, so nothing can end the message or a part of it
+/// early: base64 has no `=_`, which every boundary starts with.
 priv fn compose(m: Message, from: str, id: str, date: str) -> str {
-    let body = std.enc.base64_str(std.bytes.of_str(m.text), .Standard)
-    let out: str = "From: <$from>\r\nTo: <${m.to}>\r\nSubject: ${header_text(m.subject)}\r\nDate: $date\r\nMessage-ID: <$id@${domain_of(from)}>\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n"
+    let out: str = "From: <$from>\r\nTo: <${m.to}>\r\nSubject: ${header_text(m.subject)}\r\nDate: $date\r\nMessage-ID: <$id@${domain_of(from)}>\r\nMIME-Version: 1.0\r\n"
+    if m.attachments.is_empty() {
+        out.push(written(m, id))
+        return out
+    }
+    out.push("Content-Type: multipart/mixed; boundary=\"=_mixed_$id\"\r\n\r\n--=_mixed_$id\r\n${written(m, id)}")
+    for a in m.attachments {
+        out.push("--=_mixed_$id\r\n")
+        out.push(part("${a.content_type}${if a.content_type.starts_with("text/") { "; charset=utf-8" } else { "" }}\r\nContent-Disposition: attachment; filename*=UTF-8''${header_name(a.name)}", a.base64))
+    }
+    out.push("--=_mixed_$id--\r\n")
+    out
+}
+
+/// A file's name as RFC 8187 writes it.
+priv fn header_name(name: str) -> str {
+    let out: str = ""
+    std.url.encode_component(mut out, name)
+    out.replace("'", "%27").replace("(", "%28").replace(")", "%29").replace("*", "%2A")
+}
+
+/// The text, and the HTML if there is any. Readers show the last part they can.
+priv fn written(m: Message, id: str) -> str {
+    let text = part("text/plain; charset=utf-8", std.enc.base64_str(std.bytes.of_str(m.text), .Standard))
+    let .Some(page) = m.html else { return text }
+    let rich = part("text/html; charset=utf-8", std.enc.base64_str(std.bytes.of_str(page), .Standard))
+    "Content-Type: multipart/alternative; boundary=\"=_either_$id\"\r\n\r\n--=_either_$id\r\n$text--=_either_$id\r\n$rich--=_either_$id--\r\n"
+}
+
+priv fn part(content_type: str, body: str) -> str {
+    let out: str = "Content-Type: $content_type\r\nContent-Transfer-Encoding: base64\r\n\r\n"
     let at: u64 = 0
     while at < body.len() {
         let end = std.num.min(at + 76, body.len())
@@ -110,9 +166,21 @@ priv fn compose(m: Message, from: str, id: str, date: str) -> str {
     out
 }
 
+priv fn is_token(s: str) -> bool {
+    for b in std.bytes.of_str(s) {
+        if !(b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '-' || b == '+' || b == '.' || b == '_') { return false }
+    }
+    !s.is_empty()
+}
+
 priv fn check_message(m: Message) fails { MailError } {
     if !is_address(m.to) { fail .BadMessage { why: "the recipient isn't an email address" } }
     if m.subject.contains("\r") || m.subject.contains("\n") { fail .BadMessage { why: "the subject has a line break" } }
+    for a in m.attachments {
+        let kind = a.content_type.split("/")
+        if kind.len() != 2 || !is_token(kind[0]) || !is_token(kind[1]) { fail .BadMessage { why: "an attachment's type isn't like text/plain" } }
+        for b in std.bytes.of_str(a.name) { if b < 32 || b == 127 || b == '/' || b == 92 { fail .BadMessage { why: "an attachment's name has a character that can't be in one" } } }
+    }
 }
 
 priv const REPLY_LINES: u64 = 100
@@ -223,7 +291,8 @@ priv fn encrypt(move fd: std.os.Fd, host: str, deadline: u64) -> http.Socket nee
 /// checked; there is no fallback.
 priv fn send_smtp(to: Smtp, from: str, m: Message) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls } fails { MailError } {
     check_message(m)?
-    let deadline = std.sys.Clock.now() + 30_000_000_000
+    // And a second for every 100 KB attached.
+    let deadline = std.sys.Clock.now() + 30_000_000_000 + attached_bytes(m) * 10_000
     let me = domain_of(from)
     let id = std.text.to_hex(std.sys.Random.bytes(16) catch { _ => fail .Unreachable { why: "the system random source failed" } })
     let text = compose(m, from, id, http.format_date(std.sys.Clock.wall()).replace("GMT", "+0000"))
@@ -258,7 +327,7 @@ pub layer Mail.Of(settings: Settings): Mail needs { std.Log, std.sys.Net, std.sy
     fn send(m: Message) fails { MailError } {
         match route {
             .Send(to) => send_smtp(to, from, m)?,
-            .Show => { check_message(m)?; std.Log.info("mail (not sent, because SMTP_URL is not set)", [.Str("to", m.to), .Str("subject", m.subject), .Str("text", m.text)]) }
+            .Show => { check_message(m)?; std.Log.info("mail (not sent, because SMTP_URL is not set)", [.Str("to", m.to), .Str("subject", m.subject), .Str("text", m.text), .Uint("attachments", m.attachments.len())]) }
             .Nowhere { why } => fail .NotConfigured { why: why.clone() },
         }
     }
