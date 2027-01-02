@@ -8,7 +8,7 @@ Status: **"today" is built; the rest is planned, accepted on 2027-01-01.**
 |---|---|---|---|
 | `.env` | Development settings and secrets | No | Today |
 | `infra/ENV.toml` | One environment: servers, domain, backups, security | Yes | Today |
-| `hemo.toml` | What is the same in every environment: how the app is built, run and checked | Yes | P1 |
+| `hemo.toml` | What is the same in every environment: how the app is built, run and checked | Yes | P5, with containers for other languages |
 | `infra/ENV.secrets.toml` | Encrypted values, by SOPS | Yes | P2 |
 | `infra/platform.toml` | The platform server, if you have one | Yes | P3 |
 
@@ -19,7 +19,7 @@ Status: **"today" is built; the rest is planned, accepted on 2027-01-01.**
 - TOML, so that a value can't change type by accident.
 - Unknown, misspelled and repeated fields are refused by name.
 - Fields that hold credentials don't exist. A secret is mentioned by name only.
-- All problems are reported together, each with what to do. *Today hemo stops at the first.*
+- All problems are reported together, each with what to do. Only text that isn't TOML at all stops at the first.
 - A new file starts with `schema = 1`. When the format changes, hemo says so and shows the edit; it doesn't rewrite your file.
 - A field is added when a command uses it, not before.
 

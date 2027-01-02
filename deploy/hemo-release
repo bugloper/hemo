@@ -221,8 +221,9 @@ set_line() { # file, name, escaped value
 latest_dump() { ls -1 /var/backups/hemo/"$app"-*.dump 2>/dev/null | grep -v -- -before-restore | sort | tail -n 1 || true; }
 
 # Runs restic with the settings from `hemo setup` and the secrets set with `--backup`.
+restic_limit=infinity
 in_restic() {
-    systemd-run --quiet --pipe --wait --collect -p EnvironmentFile="/etc/hemo/$app.backup.conf" -p EnvironmentFile="$backup_env" \
+    systemd-run --quiet --pipe --wait --collect -p RuntimeMaxSec="$restic_limit" -p EnvironmentFile="/etc/hemo/$app.backup.conf" -p EnvironmentFile="$backup_env" \
         -p Environment=HOME=/root -- restic "$@"
 }
 
@@ -393,6 +394,63 @@ SQL
         tail -n 20 "$home/history" | while read -r at id how sum by; do
             printf '%-21s %-28s %-9s %-13s %s\n' "$at" "$id" "${how:--}" "${sum:0:12}" "${by:--}"
         done
+        ;;
+    health) # domain: one line for each part. Exits with 1 if one needs attention.
+        domain=$1 now=$(date +%s) worst=0
+        line() { [ "$1" = ok ] || worst=1; printf '%-8s %-12s %s\n' "$@"; }
+
+        slot=$(active_slot)
+        if [ -z "$slot" ]; then
+            line PROBLEM app "nothing is deployed"
+        elif curl -fsS -m 5 -o /dev/null "http://$(slot_address "$slot"):3000/ready" 2>/dev/null; then
+            line ok app "ready, $(release_on "$slot"), restarted $(slot_restarts "$slot") times"
+        else
+            line PROBLEM app "not ready, $(release_on "$slot"), service $(slot_state "$slot"); see \`hemo logs\`"
+        fi
+
+        if size=$(as_postgres psql -qAtX -d "dbname=$app connect_timeout=5" -c "SELECT pg_size_pretty(pg_database_size('$app'))" </dev/null 2>/dev/null); then
+            line ok database "answers, $size"
+        else
+            line PROBLEM database "doesn't answer"
+        fi
+
+        # The fullest of the disks that hold the system, releases, databases and backups.
+        read -r used free where < <(df --output=pcent,avail,target -BM / "$home" /var/lib /var/backups/hemo | tail -n +2 | sort -rn | head -n 1)
+        line "$([ "${used%\%}" -lt 90 ] && echo ok || echo PROBLEM)" disk "$used used on $where, $free free"
+
+        memory=$(awk '{ v[$1] = $2 } END { print int(100 - 100 * v["MemAvailable:"] / v["MemTotal:"]) }' /proc/meminfo)
+        line "$([ "$memory" -lt 90 ] && echo ok || echo PROBLEM)" memory "$memory% used"
+
+        # Caddy renews when a third of the time is left, so with less than a sixth, renewing fails.
+        dates=$(timeout 10 openssl s_client -connect 127.0.0.1:443 -servername "$domain" </dev/null 2>/dev/null | openssl x509 -noout -startdate -enddate 2>/dev/null || true)
+        if [ -n "$dates" ]; then
+            from=$(date -d "$(sed -n 's/^notBefore=//p' <<< "$dates")" +%s) to=$(date -d "$(sed -n 's/^notAfter=//p' <<< "$dates")" +%s)
+            until=$(date -u -d "@$to" '+%F %H:%M UTC')
+            if [ "$to" -le "$now" ]; then line PROBLEM certificate "expired on $until"
+            elif [ $(((to - now) * 6)) -lt $((to - from)) ]; then line PROBLEM certificate "valid until $until, and should have been renewed by now"
+            else line ok certificate "valid until $until"; fi
+        else
+            line PROBLEM certificate "the web server has none for $domain"
+        fi
+
+        # The newest backup that would survive losing the server, if there is a place for those.
+        . "/etc/hemo/$app.backup.conf"
+        ids=$(dump_ids) where="only on this server" restic_limit=30
+        if [ -n "$RESTIC_REPOSITORY" ]; then
+            where="at the backup destination"
+            ids=$(snapshots 2>/dev/null | cut -d' ' -f1) || ids=unreadable
+        fi
+        id=$(grep -E '^[0-9]{14}$' <<< "$ids" | sort | tail -n 1 || true)
+        proved=$(tail -n 1 "/var/backups/hemo/$app.tested" 2>/dev/null | cut -d' ' -f2 || true)
+        if [ "$ids" = unreadable ]; then
+            line PROBLEM backup "the backup destination can't be read"
+        elif [ -z "$id" ]; then
+            line PROBLEM backup "there is none yet$([ -z "$RESTIC_REPOSITORY" ] || echo " at the backup destination")"
+        else
+            hours=$(((now - $(date -u -d "${id:0:8} ${id:8:2}:${id:10:2}:${id:12:2}" +%s)) / 3600))
+            line "$([ "$hours" -lt 26 ] && echo ok || echo PROBLEM)" backup "$hours hours old, $where, last proved to restore: ${proved:-never}"
+        fi
+        exit "$worst"
         ;;
     logs) # [-f]
         if [ "${1:-}" = -f ]; then trap - HUP PIPE; exec journalctl -t "$app-${slots[0]}" -t "$app-${slots[1]}" -n 50 -o cat -f; fi

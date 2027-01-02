@@ -156,6 +156,22 @@ headers=$(site -H 'Accept-Encoding: gzip' -D - -o /dev/null https://shop.localho
 "$hemo" backup check production | tee ../backup.log
 grep -q "^$written rows in posts" ../backup.log || fail "the backup is incomplete"
 
+# Everything is well, and then the database isn't. The machine has to trust Caddy's own certificates first.
+if [ -n "$shared" ]; then
+    sudo docker cp caddy:/data/caddy/pki/authorities/local/root.crt /usr/local/share/ca-certificates/caddy.crt
+else
+    sudo cp /var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt /usr/local/share/ca-certificates/caddy.crt
+fi
+sudo update-ca-certificates >/dev/null
+"$hemo" health production | tee ../health.log || true
+for part in app database certificate backup site; do grep -q "^ok  *$part " ../health.log || fail "health says that the $part isn't well"; done
+database=(systemctl X postgresql); [ -z "$shared" ] || database=(docker X hemo-shop-db)
+sudo "${database[@]/X/stop}"
+if "$hemo" health production > ../health.log; then fail "health didn't notice that the database stopped"; fi
+sudo "${database[@]/X/start}"
+grep '^PROBLEM  database ' ../health.log || fail "health noticed something else than the database"
+for _ in $(seq 30); do in_database 'SELECT 1' >/dev/null 2>&1 && break; sleep 1; done
+
 # What was deleted comes back, and what was replaced can come back too.
 posts() { in_database 'SELECT count(*) FROM posts'; }
 in_database "INSERT INTO posts (title) VALUES ('written after the backup')" >/dev/null

@@ -5,6 +5,7 @@ Package {
     entry: "hemo_cli.main"
     caps: [.Clock, .Env, .Fs, .Process, .Stdio]
     deps: [
-        Dep { name: "config", source: .Blood, caps: [.Env, .Fs] }
+        Dep { name: "config", source: .Blood, caps: [.Env, .Fs] },
+        Dep { name: "toml", source: .Blood },
     ]
 }

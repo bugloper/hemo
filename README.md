@@ -378,10 +378,26 @@ hemo deploy production
 | `hemo rollback production` | Goes back to the previous release. Migrations are not undone |
 | `hemo releases production` | Shows the last 20 times something was deployed: when, which release, how and by whom |
 | `hemo status production`, `hemo logs production -f` | Shows what is running |
+| `hemo health production` | Checks the app, database, disk, memory, certificate, last backup and site |
 | `hemo secrets set production NAME` | Asks for a value and stores it only on the server. `hemo restart production` applies it |
 | `hemo backup run production`, `hemo backup check production` | Backs up now; restores the last backup into a temporary database to prove that it works |
 | `hemo backup list production` | Shows the backups, where each one is, and when it was last proved to restore |
 | `hemo backup restore production [BACKUP]` | Puts the database back as it was in the newest backup, or in BACKUP |
+
+#### Is everything all right?
+
+```
+$ hemo health production
+ok       app          ready, 20270102122930-45e5b0fe816b, restarted 0 times
+ok       database     answers, 8031 kB
+ok       disk         35% used on /, 4506M free
+ok       memory       17% used
+ok       certificate  valid until 2027-03-28 00:28 UTC
+PROBLEM  backup       36 hours old, only on this server, last proved to restore: never
+ok       site         https://example.com works from here
+```
+
+It exits with 1 if anything needs attention: a disk or memory 90% full, a certificate that should have been renewed by now, or a backup older than 26 hours. It changes nothing and only looks when you run it, so it's no alarm. On a server set up by an earlier hemo, run `hemo setup` again first.
 
 #### The same release in staging and production
 

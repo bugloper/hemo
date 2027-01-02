@@ -7,14 +7,14 @@ priv const STATE: str = "infra/.state"
 /// `infra/ENVIRONMENT.toml`.
 @derive(config.Config)
 pub struct Target {
-    pub app: str,
+    pub app: str = "",
     /// Empty until `hemo infra apply` has created the server.
     @config.Config(key: "server.host")
-    pub host: str,
+    pub host: str = "",
     @config.Config(key: "server.ssh_port")
     pub ssh_port: u16 = 22,
     @config.Config(key: "web.domain")
-    pub domain: str,
+    pub domain: str = "",
     /// Where restic copies backups, such as `s3:s3.amazonaws.com/bucket`. Empty keeps them on the server.
     @config.Config(key: "backup.destination")
     pub destination: str = "",
@@ -91,47 +91,78 @@ priv fn is_network_list(text: str) -> bool {
 /// A server that hemo created has its networks in [cloud] already.
 priv fn ssh_sources(t: Target) -> str { if t.hardened_ssh_from.is_empty() { t.ssh_from.replace(" ", "") } else { t.hardened_ssh_from.replace(" ", "") } }
 
-/// Parses and checks one environment's file.
+/// The settings in `text` that hemo doesn't know, such as `backup.destinaton`.
+priv fn unknown_keys(text: str) -> Vec<str> {
+    let unknown: Vec<str> = []
+    let doc = toml.parse_cst_bytes_with(std.bytes.of_str(text), .V1_1) catch { _ => return unknown }
+    for section in doc.sections {
+        for item in section.items {
+            if item is .Entry { entry } {
+                let words: Vec<str> = []
+                for k in section.header_keys { words.push(k.name.clone()) }
+                for k in entry.keys { words.push(k.name.clone()) }
+                let key = std.text.join(words, ".")
+                if !(entry.value is .InlineTable { .. }) && !TARGET_KEYS.to_vec().contains(key) { unknown.push(key) }
+            }
+        }
+    }
+    unknown
+}
+
+/// Parses and checks one environment's file. Everything that is wrong with it is reported at once.
 pub fn parse_target(text: str, path: str) -> Target fails { Refused } {
     let snapshot = config.parse_toml_config(text, path) catch { e => fail Refused { why: "$e" } }
-    let target = snapshot.decode<Target>() catch { e => fail Refused { why: "$e" } }
+    let wrong: Vec<str> = []
     let known: u64 = 0
     for k in TARGET_KEYS { if snapshot.contains(k) { known += 1 } }
-    if snapshot.len() != known { fail Refused { why: "$path has a setting hemo doesn't know; it knows ${std.text.join(TARGET_KEYS.to_vec(), ", ")}" } }
-    if !is_app_name(target.app) { fail Refused { why: "$path: app must be the name in package.blood" } }
+    if snapshot.len() != known {
+        let unknown = unknown_keys(text)
+        for k in unknown { wrong.push("hemo doesn't know the setting $k") }
+        if unknown.is_empty() { wrong.push("it has a setting hemo doesn't know; it knows ${std.text.join(TARGET_KEYS.to_vec(), ", ")}") }
+    }
+    // With a number in the place of what isn't one, the rest can still be checked.
+    let numbers: Vec<(str, str)> = []
+    if (try snapshot.get<u16>("server.ssh_port")) is .Err(_) { wrong.push("server.ssh_port must be a port's number"); numbers.push(("server.ssh_port", "22")) }
+    if (try snapshot.get<u64>("backup.keep_days")) is .Err(_) { wrong.push("backup.keep_days must be a number"); numbers.push(("backup.keep_days", "14")) }
+    snapshot = config.Snapshot.merge(move snapshot, config.Snapshot.from_pairs(move numbers, path))
+    let target = snapshot.decode<Target>() catch { e => fail Refused { why: "$e" } }
+    if !is_app_name(target.app) { wrong.push("app must be the name in package.blood") }
     if !target.provider.is_empty() {
-        for v in [target.provider.clone(), target.place.clone(), target.size.clone()] {
-            if !is_plain(v, "-") { fail Refused { why: "$path: [cloud] needs a provider, region and size" } }
-        }
-        if !is_network_list(target.ssh_from) { fail Refused { why: "$path: cloud.ssh_from must be the networks that may use SSH, such as your own address and /32" } }
-        if !target.dns_zone.is_empty() && !is_plain(target.dns_zone, ".-") { fail Refused { why: "$path: cloud.dns_zone must be a domain" } }
-        if target.ssh_port != 22 || !target.caddy.is_empty() { fail Refused { why: "$path: [cloud] doesn't work with server.ssh_port or [shared]" } }
+        if !is_plain(target.provider, "-") || !is_plain(target.place, "-") || !is_plain(target.size, "-") { wrong.push("[cloud] needs a provider, region and size") }
+        if !is_network_list(target.ssh_from) { wrong.push("cloud.ssh_from must be the networks that may use SSH, such as your own address and /32") }
+        if !target.dns_zone.is_empty() && !is_plain(target.dns_zone, ".-") { wrong.push("cloud.dns_zone must be a domain") }
+        if target.ssh_port != 22 || !target.caddy.is_empty() { wrong.push("[cloud] doesn't work with server.ssh_port or [shared]") }
     }
     if target.profile == "hardened" {
-        if !target.caddy.is_empty() { fail Refused { why: "$path: the hardened profile doesn't work with [shared], where the server isn't hemo's to change" } }
-        if !is_network_list(ssh_sources(target)) { fail Refused { why: "$path: security.ssh_from must be the networks that may use SSH, such as your own address and /32" } }
-        if !target.outbound.is_empty() && !is_network_list(target.outbound) { fail Refused { why: "$path: security.outbound must be networks such as 203.0.113.0/24, separated by commas" } }
-        if !target.host_key.starts_with("SHA256:") || !is_plain(target.host_key, ":+/") { fail Refused { why: "$path: security.host_key must be the server's fingerprint. In the server's console, run: ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub" } }
-        if target.destination.is_empty() { fail Refused { why: "$path: the hardened profile needs backup.destination, so that losing the server doesn't lose the data" } }
+        if !target.caddy.is_empty() { wrong.push("the hardened profile doesn't work with [shared], where the server isn't hemo's to change") }
+        if !is_network_list(ssh_sources(target)) { wrong.push("security.ssh_from must be the networks that may use SSH, such as your own address and /32") }
+        if !target.outbound.is_empty() && !is_network_list(target.outbound) { wrong.push("security.outbound must be networks such as 203.0.113.0/24, separated by commas") }
+        if !target.host_key.starts_with("SHA256:") || !is_plain(target.host_key, ":+/") { wrong.push("security.host_key must be the server's fingerprint. In the server's console, run: ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub") }
+        if target.destination.is_empty() { wrong.push("the hardened profile needs backup.destination, so that losing the server doesn't lose the data") }
     } else if target.profile != "standard" {
-        fail Refused { why: "$path: security.profile must be standard or hardened" }
+        wrong.push("security.profile must be standard or hardened")
     } else {
-        for k in ["security.ssh_from", "security.host_key", "security.outbound"] { if snapshot.contains(k) { fail Refused { why: "$path: $k does nothing unless security.profile is hardened" } } }
+        for k in ["security.ssh_from", "security.host_key", "security.outbound"] { if snapshot.contains(k) { wrong.push("$k does nothing unless security.profile is hardened") } }
     }
-    if !(target.host.is_empty() && !target.provider.is_empty()) && !is_plain(target.host, ".-") { fail Refused { why: "$path: server.host must be an IPv4 address or a host name" } }
-    if !is_plain(target.domain, ".-") { fail Refused { why: "$path: web.domain must be a domain, without https://" } }
-    if !target.destination.is_empty() && !is_plain(target.destination, ":/._-@") { fail Refused { why: "$path: backup.destination has characters hemo doesn't allow" } }
-    if target.keep_days < 1 || target.keep_days > 3_650 { fail Refused { why: "$path: backup.keep_days must be from 1 to 3650" } }
+    if !(target.host.is_empty() && !target.provider.is_empty()) && !is_plain(target.host, ".-") { wrong.push("server.host must be an IPv4 address or a host name") }
+    if !is_plain(target.domain, ".-") { wrong.push("web.domain must be a domain, without https://") }
+    if !target.destination.is_empty() && !is_plain(target.destination, ":/._-@") { wrong.push("backup.destination has characters hemo doesn't allow") }
+    if target.keep_days < 1 || target.keep_days > 3_650 { wrong.push("backup.keep_days must be from 1 to 3650") }
     let shared: u64 = 0
     for k in ["shared.user", "shared.caddy", "shared.network", "shared.sites"] { if snapshot.contains(k) { shared += 1 } }
     if shared != 0 {
-        if shared != 4 { fail Refused { why: "$path: [shared] needs user, caddy, network and sites" } }
-        for v in [target.user.clone(), target.caddy.clone(), target.network.clone()] {
-            if !is_plain(v, "._-") { fail Refused { why: "$path: `$v` in [shared] can't be a name" } }
+        if shared != 4 {
+            wrong.push("[shared] needs user, caddy, network and sites")
+        } else {
+            for v in [target.user.clone(), target.caddy.clone(), target.network.clone()] {
+                if !is_plain(v, "._-") { wrong.push("`$v` in [shared] can't be a name") }
+            }
+            if !target.sites.starts_with("/") || !is_plain(target.sites.replace("/", ""), "._-") { wrong.push("shared.sites must be a folder's full path on the server") }
         }
-        if !target.sites.starts_with("/") || !is_plain(target.sites.replace("/", ""), "._-") { fail Refused { why: "$path: shared.sites must be a folder's full path on the server" } }
-        if !target.destination.is_empty() { fail Refused { why: "$path: backup.destination doesn't work with [shared] yet" } }
+        if !target.destination.is_empty() { wrong.push("backup.destination doesn't work with [shared] yet") }
     }
+    if wrong.len() == 1 { fail Refused { why: "$path: ${wrong[0]}" } }
+    if !wrong.is_empty() { fail Refused { why: "$path has ${wrong.len()} problems:\n  - ${std.text.join(wrong, "\n  - ")}" } }
     target
 }
 
@@ -351,4 +382,14 @@ pub fn when(id: str) -> str {
 /// Commands that only pass on to `hemo-release`.
 pub fn on_server(environment: str, args: [str], terminal: bool = false) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Refused, std.sys.IoError, std.Malformed } {
     program(remote(reach(environment)?, args, terminal))
+}
+
+/// One line for each part that can go wrong: what the server sees, then whether its site works from here.
+pub fn health(environment: str) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Refused, std.sys.IoError, std.Malformed } {
+    let t = reach(environment)?
+    let code = program(remote(t, ["health", t.domain.clone()]))
+    if code == 255 { std.sys.Stdio.write_out("PROBLEM  server       can't log in to ${t.host}, so nothing on it was checked\n")? }
+    let site = program(["curl", "-fsS", "-m", "15", "-o", "/dev/null", "https://${t.domain}/up"]) == 0
+    std.sys.Stdio.write_out(if site { "ok       site         https://${t.domain} works from here\n" } else { "PROBLEM  site         https://${t.domain} doesn't work from here\n" })?
+    if code == 0 && site { 0 } else { 1 }
 }

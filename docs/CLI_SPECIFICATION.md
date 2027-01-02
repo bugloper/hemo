@@ -1,6 +1,6 @@
 # Commands
 
-Status: **"now" exists; P1 to P7 are planned, accepted on 2027-01-01 and not built,** named after the [roadmap's](../ROADMAP.md) steps.
+Status: **"now" exists; P2 to P7 are planned, accepted on 2027-01-01 and not built,** named after the [roadmap's](../ROADMAP.md) steps.
 
 ## Conventions
 
@@ -8,7 +8,7 @@ Status: **"now" exists; P1 to P7 are planned, accepted on 2027-01-01 and not bui
 - **Exit codes:** 0 worked, 1 failed or needs attention, 2 wrong usage. `infra plan` also uses 2 for "something would change".
 - Anything that changes a server shows what will change and asks. Anything that **destroys** asks you to type the environment's name.
 - In a pipeline, a command that would ask is refused unless it's given the id of the plan or release that was approved. There is no general "yes to all".
-- `--json` for reading commands (P1), with the same fields as the text.
+- `--json` for reading commands (P7, when the dashboard needs it), with the same fields as the text.
 - Secrets are typed or piped in, never arguments.
 
 ## App
@@ -66,7 +66,7 @@ Status: **"now" exists; P1 to P7 are planned, accepted on 2027-01-01 and not bui
 
 | Command | | |
 |---|---|---|
-| `health ENV` | P1 | App, database, disk, certificate, last backup: one line each |
+| `health ENV` | now | App, database, disk, memory, certificate, last backup and site: one line each |
 | `issues ENV` | P6 | The same list as `/hemo` |
 | `alerts ENV` | P6 | |
 | `metrics`, `traces` | not planned | Charts belong in `/hemo` and Grafana; a terminal version would be worse at the same job |

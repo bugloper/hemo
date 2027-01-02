@@ -148,3 +148,10 @@ Made while adding `hemo deploy --release`, not reviewed:
 92. **A release stays on the computer that built it until there is a registry** (P3). Copying it from staging would let whoever controls staging decide what production runs.
 93. **Promoting neither builds nor runs the tests again.** They ran when the release was built, and the code in the folder may be newer.
 94. **`hemo build` asks for the processor** and doesn't guess, because the wrong one only fails once it's on a server.
+
+Made while adding `hemo health`, not reviewed:
+
+95. **Health runs on the server and then asks the site from your computer.** The server can't see a wrong DNS entry or a closed port, and your computer can't see a full disk.
+96. **The certificate's limit is a share of its lifetime,** not a number of days. Caddy renews with a third left, so less than a sixth means that renewing fails, for 90-day and 6-day certificates alike.
+97. **With a backup destination, only copies there count.** A backup that is lost with the server isn't the one that was asked for.
+98. **`hemo.toml` and `--json` move to the steps that need them.** No command would use them yet.

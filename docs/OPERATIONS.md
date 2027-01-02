@@ -27,9 +27,9 @@ Planned: signed builds to download, so that using hemo for another language does
 |---|---|---|
 | Errors and crashes | `/hemo`, and an email | |
 | The app is down | **Nothing tells you** if the whole server is gone. Watch `/up` from elsewhere | The platform server checks each app |
-| Disk filling up, memory | No | P1 in `hemo health`; P6 as an alert |
-| Certificate about to expire | The audit checks HTTPS when you run it | P6 |
-| Backup failed or too old | The audit, when you run it | P6 |
+| Disk filling up, memory | `hemo health`, when you run it | P6 as an alert |
+| Certificate about to expire | `hemo health`, when you run it | P6 as an alert |
+| Backup failed or too old | `hemo health` and the audit, when you run them | P6 as an alert |
 
 Alerts must not come only from the machine they're about.
 

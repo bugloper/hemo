@@ -5,7 +5,7 @@ What each part owns, what it may not do, and how far it is. **Done** means built
 | Subsystem | Owns | Uses | Must not | Now | Phase |
 |---|---|---|---|---|---|
 | **Framework** | Requests, data, accounts, jobs, mail, files | Blood's packages | Run programs or use SSH | Part | F |
-| **Configuration** | Reading and checking `infra/ENV.toml` | - | Accept a secret's value | Done for today's fields | P1 |
+| **Configuration** | Reading and checking `infra/ENV.toml` | - | Accept a secret's value | Done for today's fields | - |
 | **Provision** | Servers, networks, DNS, buckets | OpenTofu | Configure the inside of a server | DigitalOcean, without a real account | P5 |
 | **Configure** | Packages, users, firewall, services | Ansible | Decide what a release is | Done for one server | - |
 | **Release** | Build, store, verify, switch, roll back | Zig, Syft, Grype, Cosign | Deploy what it can't verify | Part: has a digest and a history; no signing or scanning | P1, P3 |

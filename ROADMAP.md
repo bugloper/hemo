@@ -18,7 +18,7 @@ The [vision](docs/HEMO_VISION.md) is a whole platform. This is the order to buil
 
 | Step | Scope | Needs | Exit test |
 |---|---|---|---|
-| **P1. Trustworthy on one server** | `backup restore` and `list`, `build`, releases with a digest and a history, the same release in staging and production, `health`, all configuration problems at once | - | A deleted table comes back. A server is rebuilt from its backup on a new machine, timed. Staging's exact release runs in production |
+| **P1. Trustworthy on one server** (built) | `backup restore` and `list`, `build`, releases with a digest and a history, the same release in staging and production, `health`, all configuration problems at once | - | A deleted table comes back. A server is rebuilt from its backup on a new machine, timed. Staging's exact release runs in production |
 | **P2. Secrets and identity** | History, undo, rotation, SOPS and age, recovery kit; OpenBao is measured and prepared | P1 | The database password is changed under load without a failed request. A new laptop gets access from the kit alone |
 | **P3. Verified releases** | Contents list, scan, signature, check on the server; platform server with zot and OpenBao; Harbor as an option | P1, P2 | A changed file, a wrong signature and a missing one are all refused by the server. The platform server is deleted and rebuilt. Apps keep running without it |
 | **P4. Pipelines** | `hemo ci`, files for GitHub Actions, GitLab and Forgejo, approvals, then Woodpecker with disposable runners, previews | P3 | A hostile pull request finds no secret and reaches no server |
@@ -34,7 +34,7 @@ Why this order:
 - **Signing before pipelines.** Automating deploys before the server can check them would make a break-in faster.
 - **Clouds after that.** Each needs a paid account that is tested again and again. Without one it stays labelled untested.
 
-**First milestone: F1, then P1.** F1, now built, makes hemo a web framework rather than an API framework. P1 closes the gaps that could lose someone's data.
+**First milestone: F1, then P1, both built.** F1 makes hemo a web framework rather than an API framework. P1 closes the gaps that could lose someone's data.
 
 ## Capability status
 
@@ -81,6 +81,8 @@ Why this order:
 | `hemo profile` | Checked live on macOS and Linux, arm64: a planted slow function is named. Reading both formats is tested |
 | Deploying to your own server: `setup`, `deploy`, `rollback`, `status`, `logs`, `secrets`, `backup` | Tested on Ubuntu 24.04, arm64 in a local VM and x64 in CI. Not tried: a rented server, a public certificate in this mode, S3 backups |
 | One release for staging and production: `build`, `deploy --release`, `releases` | Tested, and [tried live](#deployment-results) with two arm64 servers. In CI on x64 with one server |
+| `hemo health` | Tested in CI on x64 in every mode, with the database stopped. On an arm64 VM [each part was broken on purpose](#deployment-results) and noticed. Not tried: S3 |
+| Reporting every mistake in `infra/ENV.toml` at once | Tested |
 | Deploying beside other sites (`[shared]`) | Tested in CI on x64 and in a local arm64 VM, and used on a real server with a public certificate |
 | `hemo audit` | Tested. On a throwaway arm64 server, 24 settings were broken on purpose and all are found; the audit changed no file. Partly checked in CI on x64, in both modes, and used on a real shared server, port scan included |
 | Hardened profile | Tested in CI on x64, and on a local arm64 VM: from inside the app's sandbox a shell didn't start and the internet couldn't be reached, extra SSH openings were found and closed, and it switched off and on with the app running. Not tried: a rented server, or an S3 destination |
@@ -171,6 +173,7 @@ On a local Ubuntu 24.04 VM (arm64, 2 CPUs, 1.5 GB), with 12 connections sending 
 - **Restore:** a dropped table with 500 rows and a deleted file came back. Asked every 0.1 s, the site gave two 502s, about 0.1 s in all. A backup that the app can't work with was refused, and the old database went back.
 - **A destroyed server, rebuilt on a new one in 3:18:** setup 2:25, restore 5 s, deploy 0:48. Every row and the identical file were there. The database was tiny and the tools were already downloaded, so this proves the steps, not the time for a real one.
 - **One release on two servers:** after it was deployed to staging and another commit was made, `deploy production --release` sent staging's file in 2 seconds. The running programs had the same SHA-256. A changed file was refused on the laptop, and by the server when the laptop's record was changed as well.
+- **Health:** it noticed a stopped app, Postgres and web server, a disk at 95% and memory at 93%, a backup from the day before, a backup destination with the wrong password, no repository or no copies, and, with the clock moved, a certificate that wasn't renewed and one that had expired.
 - **Time:** setup about 1:50, a deploy 51 seconds, with tests and a full build.
 
 Beside another site, on the same kind of VM with Docker and a shared Caddy:

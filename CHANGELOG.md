@@ -14,6 +14,7 @@ hemo is experimental and needs Blood v0.0.28. What has and hasn't been tried is 
 - **Watching your app:** `/hemo` shows routes, slow requests and queries. Errors, crashes and JavaScript errors become issues, with alert emails. `/metrics`, and export to Grafana and Sentry if you want them. `hemo profile` shows which functions take the time.
 - **Your own server:** `hemo setup`, `deploy`, `releases`, `rollback`, `logs`, `secrets` and `backup`, with `backup restore`, for Ubuntu 24.04, alone or beside other sites. `hemo audit` checks its security, and a hardened profile makes it stricter.
 - **One build for staging and production:** `hemo deploy production --release ID` sends the file that staging runs, and checks that it is the same.
+- **Health:** `hemo health` checks the app, database, disk, memory, certificate, last backup and site, one line each. Mistakes in `infra/ENV.toml` are all reported at once.
 - **New servers:** `hemo infra` creates one on DigitalOcean. It hasn't been tried with a real account.
 - **Tests:** an in-memory client, and a Postgres schema of its own for each test.
 - **Disk use:** `/hemo` keeps at most the newest 200,000 requests, and on a server of its own the app's log is kept once, in the system journal, which limits its size.
