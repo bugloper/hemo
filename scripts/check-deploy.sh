@@ -62,6 +62,10 @@ pub service Uploads {
     fn show(id: i64) -> http.Response fails { hemo.Error }
     @http.get(path: "/crash/{at}", body_plan: .Worker)
     fn crash(at: u64) -> str
+    @http.get(path: "/live", body_plan: .Worker)
+    fn live() -> http.Response fails { hemo.Error }
+    @http.post(path: "/changed", status: 204, body_plan: .Worker)
+    fn changed() fails { hemo.Error }
 }
 
 pub layer Uploads.Live: Uploads needs { sql.Db, hemo.Storage, hemo.Secrets } {
@@ -74,6 +78,8 @@ pub layer Uploads.Live: Uploads needs { sql.Db, hemo.Storage, hemo.Secrets } {
         let few: Vec<u64> = [1, 2, 3]
         "${few[at]}"
     }
+    fn live() -> http.Response fails { hemo.Error } { hemo.live(["uploads"])? }
+    fn changed() fails { hemo.Error } { hemo.changed("uploads")? }
 }
 BLOOD
 rm app/controllers/uploads_tests.blood
@@ -87,6 +93,8 @@ if [ -n "$hardened" ]; then
         "$(sudo ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub | cut -d' ' -f2)" >> infra/production.toml
 fi
 before=$(neighbour)
+# GitHub's own proxy sometimes holds port 443 for a moment, and Caddy needs it.
+if [ -z "$shared" ]; then for _ in $(seq 24); do [ -n "$(sudo ss -Hltn 'sport = :443')" ] || break; sleep 5; done; fi
 echo yes | "$hemo" setup production $([ -n "$shared" ] || echo "--as $login") || {
     sudo journalctl -u caddy -n 30 --no-pager >&2 || true
     sudo ss -tanp 'sport = :443 or sport = :80' >&2
@@ -111,8 +119,10 @@ site -H "Origin: https://shop.localhost" -d title=Hi -o /dev/null -w '%{http_cod
 head -c 300000 /dev/urandom > ../upload
 site -F "file=@../upload" https://shop.localhost/uploads; echo
 
-python3 "$root/scripts/load.py" 40 ${shared:+client.localhost} > ../load.log &
+python3 "$root/scripts/load.py" ${shared:+client.localhost} > ../load.log &
 load=$!
+python3 "$root/scripts/watch.py" > ../watch.log &
+watch=$!
 git -c user.name=ci -c user.email=ci@localhost commit -q --allow-empty -m two
 "$hemo" deploy production
 "$hemo" rollback production
@@ -127,8 +137,11 @@ if ssh -o UserKnownHostsFile=infra/.state/known_hosts "$admin@127.0.0.1" sudo he
 grep -q "isn't a release" ../evil.log || fail "an archive with a link was refused for another reason"
 # The hardened sandbox doesn't even start it, because it's a shell script.
 [ -n "$hardened" ] || grep -q "I am broken" ../broken.log || fail "a broken release's output wasn't shown"
+kill "$load" "$watch"
 wait "$load" || { cat ../load.log; fail "requests were lost"; }
 cat ../load.log
+wait "$watch" || { cat ../watch.log; fail "open pages didn't survive the deploys"; }
+cat ../watch.log
 written=$(sed -n 's/^written //p' ../load.log)
 [ "$(in_database 'SELECT count(*) FROM posts')" = "$written" ] || fail "writes were lost"
 
@@ -151,6 +164,12 @@ if "$hemo" deploy production --release "$release"; then fail "the server took an
 
 headers=$(site -H 'Accept-Encoding: gzip' -D - -o /dev/null https://shop.localhost/posts)
 [[ ${headers,,} == *"content-encoding: gzip"* ]] || fail "pages aren't compressed"
+
+# A browser asks for compression, which must not hold a change back.
+site --compressed -N -m 4 https://shop.localhost/uploads/live > ../stream & sleep 2
+site -X POST https://shop.localhost/uploads/changed
+wait $! || true
+grep -q 'changed' ../stream || fail "a compressed stream holds changes back"
 
 "$hemo" backup run production
 "$hemo" backup check production | tee ../backup.log

@@ -204,10 +204,21 @@ priv fn Plan.model(mut p: Plan, thing: str, fields: [Field]) needs { std.sys.Fs,
         if f.kind is .Reference { indexes.push(";\n            CREATE INDEX ON \"$table\" (\"${f.name}\")") }
     }
     let unused = rules.is_empty()
+    let links: str = ""
+    for f in fields {
+        if !(f.kind is .Reference) { continue }
+        let one: str = f.name[0..f.name.len() - 3].clone()
+        // Without the other model these wouldn't compile. It may be in a file with another name.
+        if one != to_file_name(thing) && !std.sys.Fs.exists("app/models/$one.blood")? { continue }
+        let parent = type_name(one, "model")?
+        let find = if f.optional { "match child.${f.name} { .Some(id) => .Some(hemo.find<$parent, i64>(id)?), .None => .None }" } else { "hemo.find<$parent, i64>(child.${f.name})?" }
+        links.push("\npub fn $thing.$one(child: $thing) -> ${if f.optional { "Option<$parent>" } else { parent }} needs { sql.Db } fails { hemo.Error } { $find }\n")
+        links.push("pub fn $parent.$table(parent: $parent) -> hemo.Query<$thing> { hemo.all<$thing>().where($thing.c().${f.name}, ${if f.optional { ".Some(parent.id)" } else { "parent.id" }}) }\n")
+    }
     p.migration("create_$table",
         "CREATE TABLE \"$table\" (\n                id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,\n${columns}                created_at TIMESTAMPTZ NOT NULL DEFAULT now(),\n                updated_at TIMESTAMPTZ NOT NULL DEFAULT now()\n            )$indexes",
         "DROP TABLE \"$table\"")?
-    p.add("app/models/${to_file_name(thing)}.blood", MODEL
+    p.add("app/models/${to_file_name(thing)}.blood", "$MODEL$links"
         .replace("TABLE", table).replace("FIELDS", members)
         .replace("INPUT", if unused { "_input" } else { "input" }).replace("ERRORS", if unused { "_errors" } else { "errors" })
         .replace("RULES", if unused { "" } else { "$rules\n    " })
@@ -253,6 +264,16 @@ priv fn allow_html() needs { std.sys.Fs } fails { Refused, std.sys.IoError, std.
         NotFound {} => fail Refused { why: "package.blood doesn't list `http` as `hemo new` wrote it; add `Dep { name: \"html\", source: .Blood }` to its deps by hand" },
     }
     std.sys.write_text("package.blood", "${text[0..at]}        Dep { name: \"html\", source: .Blood }\n${text[at..text.len()]}")?
+}
+
+/// Adds an email with a text and an HTML version, and the layout that all of them share.
+pub fn new_mail(raw: str) -> Vec<str> needs { std.sys.Fs } fails { Refused, std.sys.IoError, std.Malformed } {
+    let file = to_file_name(type_name(raw, "mail")?)
+    let p = open_app()?
+    p.add("app/mails/$file.blood", MAIL.replace("FILE", file).replace("TITLE", capital(file.replace("_", " "))))?
+    if !std.sys.Fs.exists("app/mails/layout.blood")? { p.add("app/mails/layout.blood", MAIL_LAYOUT)? }
+    allow_html()?
+    p.write()?
 }
 
 /// Adds a model, and pages to list, read, create, change and delete it in a browser.

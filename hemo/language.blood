@@ -1,0 +1,30 @@
+/// Which language to answer in. The translations themselves are ordinary structs in the app, so a
+/// missing one doesn't compile.
+namespace hemo
+
+/// The first of `known` that suits an `Accept-Language` header, in the reader's order of
+/// preference, or the first of them all. `de` suits someone who asks for `de-CH`.
+pub fn choose_language(accepted: str, known: [str]) -> str {
+    if known.is_empty() { return "" }
+    let best: str = known[0].clone()
+    let best_q: f64 = 0.0
+    for part in accepted.split(",") {
+        let pieces = part.split(";")
+        let wanted = std.text.lower(pieces[0].trim())
+        let q: f64 = 1.0
+        for i in 1..pieces.len() {
+            let setting = pieces[i].trim()
+            if setting.starts_with("q=") { q = std.num.parse_f64(setting[2..setting.len()]) ?? 0.0 }
+        }
+        if !(q > best_q) || q > 1.0 { continue }
+        for k in known {
+            let name = std.text.lower(k)
+            if name == wanted || wanted.starts_with("$name-") {
+                best = k.clone()
+                best_q = q
+                break
+            }
+        }
+    }
+    best
+}

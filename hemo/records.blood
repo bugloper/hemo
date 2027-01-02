@@ -140,6 +140,20 @@ pub fn delete<T: sql.Table, K: sql.Param>(id: K) needs { sql.Db } fails { Error 
     if n == 0 { fail .NotFound }
 }
 
+/// The rows with these ids, by id, in one query: the parents of many children. Ids without a row
+/// are left out.
+pub fn find_all<T: sql.Table + sql.Row + std.Clone>(ids: [i64], id_of: (T) -> i64 from { id_of }) -> Map<i64, T> needs { sql.Db } fails { Error } {
+    let found: Map<i64, T> = Map.new<i64, T>()
+    if ids.is_empty() { return found }
+    let list = std.json.encode(ids.to_vec())
+    let rows = sql"SELECT ${sql.Table.cols<T>()} FROM ${sql.Table.table<T>()} WHERE ${key<T>()} IN (SELECT CAST(jsonb_array_elements_text(CAST($list::text AS jsonb)) AS bigint))".query_as<T>() catch { e => fail Error.from_sql(e) }
+    for r in rows {
+        let id = id_of(r)
+        let _ = found.put(id, r.clone())
+    }
+    found
+}
+
 /// Loads the children of many parents in one query, grouped by parent id. `parent` is the foreign
 /// key column, and `parent_of` reads it from a row.
 pub fn preload<T: sql.Table + sql.Row>(parent: sql.Col<i64>, ids: [i64], parent_of: (T) -> i64 from { parent_of }) -> Map<i64, Vec<T>> needs { sql.Db } fails { Error } {
