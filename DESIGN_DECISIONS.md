@@ -155,3 +155,11 @@ Made while adding `hemo health`, not reviewed:
 96. **The certificate's limit is a share of its lifetime,** not a number of days. Caddy renews with a third left, so less than a sixth means that renewing fails, for 90-day and 6-day certificates alike.
 97. **With a backup destination, only copies there count.** A backup that is lost with the server isn't the one that was asked for.
 98. **`hemo.toml` and `--json` move to the steps that need them.** No command would use them yet.
+
+Made while adding F2, not reviewed:
+
+99. **hemo writes the OpenAPI document itself.** Blood's own lists only routes and statuses, without parameters or fields, and a client can't be made from that.
+100. **Types are described by a derive and listed in the app.** Blood's route table holds only type names. A type that is missing is an error, because an incomplete description misleads.
+101. **The description is a file, not a route.** An app shouldn't publish a map of itself without being asked.
+102. **Limits are counted in memory.** Counting in Postgres would cost a write for each request, including the ones a limit is there to refuse. Password attempts stay in Postgres, where a restart doesn't forget them.
+103. **Other sites never get cookies.** Then a listed site that is broken into can't act as your signed-in users.

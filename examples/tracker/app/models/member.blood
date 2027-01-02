@@ -1,6 +1,6 @@
 namespace tracker
 
-@derive(sql.Table, std.Json, Show)
+@derive(sql.Table, std.Json, hemo.Shape, Show)
 @sql.Table(name: "members")
 pub struct Member {
     pub id: i64,
@@ -15,10 +15,10 @@ pub struct Member {
 pub struct NewMember { pub project_id: i64, pub user_id: i64, pub role: str }
 
 /// Someone with an account, by email address.
-@derive(std.Json)
+@derive(std.Json, hemo.Shape)
 pub struct Invitation { pub email: str }
 
-@derive(std.Json, sql.Row)
+@derive(std.Json, hemo.Shape, sql.Row)
 pub struct Person { pub user_id: i64, pub email: str, pub role: str }
 
 /// The signed-in user's place in a project, or 404.

@@ -1,0 +1,108 @@
+/// Who may send how much: rate limits for routes, and the other sites that may use this app.
+namespace hemo
+
+/// At most `most` requests at once from one address, and after that one every `seconds / most`.
+/// `route` is a line of `hemo routes`: `Limit { route: "POST /posts", most: 10, seconds: 60 }`.
+@derive(Eq, Show)
+pub struct Limit { pub route: str, pub most: u64, pub seconds: u64 }
+
+/// Addresses remembered for each limit. Ones that have been quiet are forgotten first.
+priv const LIMIT_ADDRESSES: u64 = 100_000
+
+pub shareable service Guard {
+    /// Counts a request. `Some(seconds)` is how long to wait, because it's one too many.
+    fn too_many(route: str, address: str) -> Option<u64>
+    /// `HEMO_CORS_ORIGINS`.
+    fn sites() -> Vec<str>
+}
+
+pub layer Guard.None: Guard {
+    fn too_many(_route: str, _address: str) -> Option<u64> { .None }
+    fn sites() -> Vec<str> { [] }
+}
+
+priv struct Counter { priv route: str, priv seen: ratelimit.KeyedLimiter<str> }
+
+priv fn counters() -> std.sync.Shared<std.sync.Mutex<Vec<Counter>>> needs { App } {
+    let all: Vec<Counter> = []
+    for l in App.limits() {
+        // `limit_problem` has refused what would fail here.
+        try {
+            let rate = ratelimit.Rate.per_period(l.most, l.seconds * 1_000_000_000)?
+            let seen = ratelimit.KeyedLimiter.new<str>(ratelimit.KeyedConfig { rate, burst: l.most, max_keys: LIMIT_ADDRESSES })?
+            all.push(Counter { route: l.route.clone(), seen })
+        } catch { _ => () }
+    }
+    std.sync.Shared.new_mutex<Vec<Counter>>(move all)
+}
+priv fn drop_counters(move held: std.sync.Shared<std.sync.Mutex<Vec<Counter>>>) { std.sync.Shared.release_mutex<Vec<Counter>>(move held) }
+
+priv fn count(held: std.sync.Shared<std.sync.Mutex<Vec<Counter>>>, route: str, address: str, now: u64) -> Option<u64> {
+    held.with_mutex(|mut all| -> Option<u64> {
+        for i in 0..all.len() {
+            if all[i].route != route { continue }
+            return match try all[i].seen.check(address, now) {
+                .Ok(.Allowed) => .None,
+                .Ok(.Denied { retry_after_ns }) => .Some((retry_after_ns + 999_999_999) / 1_000_000_000),
+                .Ok(.ExceedsBurst) | .Err(_) => .Some(60),
+            }
+        }
+        .None
+    })
+}
+
+/// The application's own limits, counted in this process's memory.
+pub layer Guard.Of(allowed: Vec<str>): Guard needs { App, std.sys.Clock } {
+    let held: std.sync.Shared<std.sync.Mutex<Vec<Counter>>> = counters()
+    defer drop_counters(move held)
+    fn too_many(route: str, address: str) -> Option<u64> { count(held, route, address, std.sys.Clock.now()) }
+    fn sites() -> Vec<str> { allowed.clone() }
+}
+
+/// The application's own limits, for tests.
+pub layer Guard.Test: Guard needs { App, std.sys.Clock } {
+    let held: std.sync.Shared<std.sync.Mutex<Vec<Counter>>> = counters()
+    defer drop_counters(move held)
+    fn too_many(route: str, address: str) -> Option<u64> { count(held, route, address, std.sys.Clock.now()) }
+    fn sites() -> Vec<str> { [] }
+}
+
+/// What is wrong with the application's limits, if anything. A misspelled route would limit nothing.
+pub fn limit_problem(limits: [Limit], contract: http.ApiContract) -> Option<str> {
+    for l in limits {
+        if l.most == 0 || l.most > 1_000_000 || l.seconds == 0 || l.seconds > 86_400 { return .Some("the limit for `${l.route}` must allow 1 to 1000000 requests in 1 to 86400 seconds") }
+        let found = false
+        for e in contract.endpoints { if "${method_name(e.method)} ${e.path}" == l.route { found = true } }
+        if !found { return .Some("there is a limit for `${l.route}`, which isn't a route; see `hemo routes`") }
+    }
+    .None
+}
+
+/// The sites in `HEMO_CORS_ORIGINS`, or what is wrong with it.
+pub fn parse_sites(text: str) -> Vec<str> fails { Malformed } {
+    let sites: Vec<str> = []
+    for part in text.split(",") {
+        let site = part.trim()
+        if site.is_empty() { continue }
+        let rest: str = if site.starts_with("https://") { site["https://".len()..site.len()].clone() } else if site.starts_with("http://") { site["http://".len()..site.len()].clone() } else { "" }
+        if site != "*" && (rest.is_empty() || rest.contains("/") || rest.contains("*") || rest.contains("@") || rest.contains(" ")) { fail Malformed {} }
+        sites.push(std.text.ascii_lower_str(site))
+    }
+    sites
+}
+pub struct Malformed {}
+
+/// The address a request came from, as the web server in front of the app saw it. Caddy, set up by
+/// `hemo setup`, writes this header itself; an app that is reachable without it can be lied to. One
+/// IPv6 customer has at least a /64, so those count as one address.
+priv fn address_of(req: http.Request) -> str {
+    let all = req.header("X-Forwarded-For") ?? ""
+    let last: str = ""
+    for part in all.split(",") { last = part.trim().clone() }
+    match try std.sys.Ipv6Addr.parse(last) { .Ok(ip) => "${std.text.fmt_hex_u64(ip.hi, 16)}/64", .Err(_) => last }
+}
+
+/// Other sites get answers, but never with a user's cookies.
+priv fn cors(sites: Vec<str>) -> http.CorsConfig {
+    http.CorsConfig { allow_origins: sites.clone(), allow_headers: "Authorization, Content-Type", max_age_secs: .Some(600) }
+}

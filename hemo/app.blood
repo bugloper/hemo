@@ -31,6 +31,10 @@ pub shareable service App {
     fn perform(_job: Job) fails { Error } { fail .NotFound }
     /// Jobs to enqueue at set times.
     fn schedules() -> Vec<Schedule> { [] }
+    /// How often one address may use a route.
+    fn limits() -> Vec<Limit> { [] }
+    /// The types in requests and answers, for `hemo openapi`: `Shape.shape<Post>()`.
+    fn shapes() -> Vec<str> { [] }
 }
 
 /// The current request, for controllers and anything they call.

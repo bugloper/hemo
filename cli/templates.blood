@@ -84,12 +84,23 @@ pub layer Application: hemo.App needs { hemo.Database, hemo.Secrets, hemo.Cache,
 
     /// Jobs to enqueue at set times, in UTC: `hemo.Schedule { name: "report", cron: "0 3 * * *" }`.
     fn schedules() -> Vec<hemo.Schedule> { [] }
+
+    /// How often one address may use a route: `hemo.Limit { route: "POST /posts", most: 10, seconds: 60 }`.
+    fn limits() -> Vec<hemo.Limit> { [] }
+
+    /// The types in requests and answers, for `hemo openapi`. Each has `@derive(hemo.Shape)`.
+    fn shapes() -> Vec<str> {
+        [
+            hemo.Shape.shape<Welcome>(),
+            // hemo:shape
+        ]
+    }
 }
 "#
 
 priv const HOME: str = r#"namespace NAME
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, hemo.Shape, Eq, Show)
 pub struct Welcome { pub message: str }
 
 @derive(http.Api)
@@ -180,6 +191,8 @@ APP_URL=http://127.0.0.1:3000
 # HEMO_ALERT_EMAIL=you@example.com
 # Lets pages report JavaScript errors, with <script src="/hemo/browser.js"></script>.
 # HEMO_BROWSER_ERRORS=true
+# Other sites whose pages may use this app's API, without cookies.
+# HEMO_CORS_ORIGINS=https://app.example.com
 
 # Sends traces, logs and metrics to Grafana. `hemo observe` starts one at this address.
 # OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318
@@ -236,7 +249,7 @@ pub fn FUNCTION() -> hemo.Migration {
 
 priv const MODEL: str = r#"namespace NAME
 
-@derive(sql.Table, std.Json, Show)
+@derive(sql.Table, std.Json, hemo.Shape, Show)
 @sql.Table(name: "TABLE")
 pub struct Thing {
     pub id: i64,
@@ -245,7 +258,7 @@ FIELDS    @sql.Table(sql_type: "TIMESTAMPTZ") pub created_at: hemo.Time,
 }
 
 /// What a client may set. Leave out anything they must not.
-@derive(std.Json, sql.Row, sql.Params)
+@derive(std.Json, hemo.Shape, sql.Row, sql.Params)
 pub struct ThingInput {
 FIELDS}
 
@@ -352,7 +365,7 @@ pub struct NewUser { pub email: str, pub password_hash: str }
 pub struct NewPassword { pub password_hash: str }
 
 /// What clients see of an account.
-@derive(std.Json)
+@derive(std.Json, hemo.Shape)
 pub struct Profile { pub id: i64, pub email: str, pub role: str, pub verified: bool }
 
 pub fn User.profile(u: User) -> Profile { Profile { id: u.id, email: u.email.clone(), role: u.role.clone(), verified: u.verified_at is .Some(_) } }
@@ -379,13 +392,13 @@ pub fn require_admin() -> User needs { sql.Db, hemo.Identity } fails { hemo.Erro
 }
 
 /// What someone types to sign up or log in.
-@derive(std.Json)
+@derive(std.Json, hemo.Shape)
 pub struct Credentials { pub email: str, pub password: str }
 
-@derive(std.Json)
+@derive(std.Json, hemo.Shape)
 pub struct PasswordChange { pub current: str, pub password: str }
 
-@derive(std.Json)
+@derive(std.Json, hemo.Shape)
 pub struct EmailAddress { pub email: str }
 
 /// What the page behind a reset link sends.
@@ -393,7 +406,7 @@ pub struct EmailAddress { pub email: str }
 pub struct ResetForm { pub password: str }
 
 /// `days` until it stops working; 0 is never.
-@derive(std.Json)
+@derive(std.Json, hemo.Shape)
 pub struct NewToken { pub name: str, pub can_write: bool, pub days: i64 }
 
 /// The only time the token is shown.

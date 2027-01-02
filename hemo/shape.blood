@@ -1,0 +1,51 @@
+/// What a type looks like as JSON, for the API description.
+namespace hemo
+
+/// A struct's fields as a JSON Schema. Derive it beside `std.Json` for types that requests and
+/// answers hold, and list them in the application's `shapes`.
+@deriver(hemo.derive_shape)
+pub trait Shape {
+    fn shape() -> str
+}
+
+priv fn schema_of(s: std.meta.Schema, field: str, ty: std.meta.Ty) -> str fails { std.meta.Refused } {
+    match s.types[ty.id] {
+        std.meta.TyNode.Str => "{\"type\":\"string\"}",
+        std.meta.TyNode.Bool => "{\"type\":\"boolean\"}",
+        std.meta.TyNode.Scalar { kind } => match kind {
+            .Bool => "{\"type\":\"boolean\"}",
+            .F16 | .F32 | .F64 => "{\"type\":\"number\"}",
+            .U8 | .U16 | .U32 | .U64 => "{\"type\":\"integer\",\"format\":\"int64\",\"minimum\":0}",
+            _ => "{\"type\":\"integer\",\"format\":\"int64\"}",
+        },
+        std.meta.TyNode.Named { def, .. } => {
+            if std.meta.instance_item(s, ty, "std.Option") is .Some(inner) { return "{\"anyOf\":[${schema_of(s, field, inner)?},{\"type\":\"null\"}]}" }
+            if std.meta.instance_item(s, ty, "std.Vec") is .Some(inner) { return "{\"type\":\"array\",\"items\":${schema_of(s, field, inner)?}}" }
+            "{\"$$ref\":\"#/components/schemas/${std.meta.def_info(s, def).name}\"}"
+        },
+        _ => fail std.meta.Refused { field: field.clone(), reason: "`hemo.Shape` doesn't know how this type looks as JSON" },
+    }
+}
+
+priv fn build_shape(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let info = std.meta.def_info(s, s.target)
+    let fields: Vec<std.meta.Field> = match info.shape {
+        std.meta.DefShape.Struct { linear: false, fields } => fields,
+        _ => fail std.meta.Refused { field: "", reason: "`hemo.Shape` is for structs" },
+    }
+    let properties: Vec<str> = []
+    let required: Vec<str> = []
+    for f in fields {
+        properties.push("\"${f.name}\":${schema_of(s, f.name, f.ty)?}")
+        let optional = !(f.default is std.meta.Default.Required) || std.meta.instance_item(s, f.ty, "std.Option") is .Some(_)
+        if !optional { required.push("\"${f.name}\"") }
+    }
+    let text = "\"${info.name}\":{\"type\":\"object\",\"properties\":{${std.text.join(properties, ",")}},\"required\":[${std.text.join(required, ",")}]}"
+    let b = std.meta.builder(s)
+    let body = std.meta.str_lit(mut b, text)
+    std.meta.emit_one(b, "shape", .Default, body)
+}
+
+pub fn derive_shape(s: std.meta.Schema) -> std.meta.DerivePlan {
+    build_shape(s) catch { std.meta.Refused { field, reason } => std.meta.DerivePlan.Refuse { field, reason } }
+}

@@ -51,7 +51,7 @@ fn await_database(reached: std.sync.Shared<std.sync.Atomic<bool>>) needs { Datab
 }
 
 /// The worker side.
-priv layer Worker(boot_id: u64, env: Env, url: str): http.WorkerHandler needs { App, Database, StaticFiles, Console, Recorder, std.Log, std.sys.Clock } {
+priv layer Worker(boot_id: u64, env: Env, url: str): http.WorkerHandler needs { App, Guard, Database, StaticFiles, Console, Recorder, std.Log, std.sys.Clock } {
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         .Reply(if is_static(meta.route_id) { static_file(context_of(boot_id, env, url, meta), req) } else if is_browser(meta.route_id) { browser(context_of(boot_id, env, url, meta), meta.route_id, req) } else if is_console(meta.route_id) { console(meta.route_id, req) } else { answer(boot_id, env, url, meta, mut req) })
     }
@@ -63,7 +63,7 @@ priv fn random_u64() -> u64 needs { std.sys.Random } fails { std.os.Errno } {
 
 /// Serves the application until SIGINT or SIGTERM, then lets open requests finish.
 pub fn serve(settings: Settings)
-    needs { App, Database, Mail, Storage, StaticFiles, Recorder, std.Log, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, std.sys.Dns, std.sys.TlsRoots, tls.Tls }
+    needs { App, Guard, Database, Mail, Storage, StaticFiles, Recorder, std.Log, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, std.sys.Dns, std.sys.TlsRoots, tls.Tls }
     fails { BootError, http.RouteConflict, http.WorkerLimitExceeded, std.sys.IoError, std.os.Errno }
 {
     check_routes()?
@@ -136,15 +136,16 @@ priv fn save_in_time(last: Recorded, boot: str, release: str) needs { Database, 
 }
 
 /// The body of an application's `main`. With no arguments it serves; `routes` prints the route
-/// table and `db ...` manages the database. Returns the exit code.
+/// table, `openapi` the API description, and `db ...` manages the database. Returns the exit code.
 pub fn main(settings: Settings, contract: http.ApiContract, migrations: [Migration]) -> u8
     needs { App, Database, Recorder, std.Log, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Signals, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, crypto.Crypto, tls.Tls }
 {
     let args = std.os.args()
     if args.len() == 1 && args[0] == "routes" { return print_routes(contract) }
+    if args.len() == 1 && args[0] == "openapi" { return print_description(contract, App.shapes()) }
     if args.len() == 2 && args[0] == "db" { return db_command(args[1], settings, migrations) }
     if !args.is_empty() {
-        std.sys.Stdio.eprintln("expected no arguments, `routes`, or `db create|drop|migrate|rollback|status`")
+        std.sys.Stdio.eprintln("expected no arguments, `routes`, `openapi`, or `db create|drop|migrate|rollback|status`")
         return 2
     }
     let url = settings.database_url.expose()
@@ -154,7 +155,9 @@ pub fn main(settings: Settings, contract: http.ApiContract, migrations: [Migrati
     if place_in(settings) is .Nowhere { return boot_failed("HEMO_STORAGE is neither a folder nor a valid s3:// URL") }
     if export_problem(settings) is .Some(why) { return boot_failed(why) }
     if alert_problem(settings) is .Some(why) { return boot_failed(why) }
-    try { provide { Mail.Of(settings), Storage.Of(settings), StaticFiles.In("public") } { serve(settings)? }; 0 } catch {
+    if limit_problem(App.limits(), contract) is .Some(why) { return boot_failed(why) }
+    let sites = parse_sites(settings.cors_origins) catch { _ => return boot_failed("HEMO_CORS_ORIGINS must be sites such as https://app.example.com, separated by commas, without a path") }
+    try { provide { Guard.Of(sites), Mail.Of(settings), Storage.Of(settings), StaticFiles.In("public") } { serve(settings)? }; 0 } catch {
         BootError.NotOnWorker { pattern } => boot_failed("route `$pattern` must set `body_plan: .Worker`"),
         BootError.RouteIds => boot_failed("application route ids must be 0..n"),
         BootError.BadHost { host } => boot_failed("HOST `$host` is not an IPv4 address"),

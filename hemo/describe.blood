@@ -1,0 +1,121 @@
+/// The API description: an OpenAPI 3.1 document made from the routes and the types they use.
+namespace hemo
+
+/// How hemo's own types look.
+priv fn own_shapes() -> Vec<str> {
+    [
+        Shape.shape<File>(),
+        Shape.shape<ApiToken>(),
+        Shape.shape<FieldError>(),
+        "\"Time\":{\"type\":\"string\",\"format\":\"date-time\"}",
+        "\"Problem\":{\"type\":\"object\",\"properties\":{\"type\":{\"type\":\"string\"},\"title\":{\"type\":\"string\"},\"status\":{\"type\":\"integer\"},\"detail\":{\"type\":\"string\"},\"errors\":{\"type\":\"array\",\"items\":{\"$$ref\":\"#/components/schemas/FieldError\"}}}}",
+    ]
+}
+
+/// `Post` of `Vec<Post>`, when `name` is `Vec`.
+priv fn inside(type_name: str, name: str) -> Option<str> {
+    if !type_name.starts_with("$name<") || !type_name.ends_with(">") { return .None }
+    .Some(type_name[name.len() + 1..type_name.len() - 1].clone())
+}
+
+/// The JSON Schema of a type in the contract. Types of the application's own go into `used`.
+priv fn schema_named(type_name: str, mut used: Vec<str>) -> str {
+    if inside(type_name, "Option") is .Some(t) { return "{\"anyOf\":[${schema_named(t, mut used)},{\"type\":\"null\"}]}" }
+    if inside(type_name, "Vec") is .Some(t) { return "{\"type\":\"array\",\"items\":${schema_named(t, mut used)}}" }
+    if inside(type_name, "Page") is .Some(t) {
+        let n = schema_named("u64", mut used)
+        return "{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\",\"items\":${schema_named(t, mut used)}},\"page\":$n,\"per_page\":$n,\"total\":$n},\"required\":[\"items\",\"page\",\"per_page\",\"total\"]}"
+    }
+    match type_name {
+        "str" => "{\"type\":\"string\"}",
+        "bool" => "{\"type\":\"boolean\"}",
+        "f16" | "f32" | "f64" => "{\"type\":\"number\"}",
+        "u8" | "u16" | "u32" | "u64" => "{\"type\":\"integer\",\"format\":\"int64\",\"minimum\":0}",
+        "i8" | "i16" | "i32" | "i64" => "{\"type\":\"integer\",\"format\":\"int64\"}",
+        _ => {
+            if !used.contains(type_name) { used.push(type_name.clone()) }
+            "{\"$$ref\":\"#/components/schemas/$type_name\"}"
+        }
+    }
+}
+
+/// `posts_show` for `GET /posts/{id}`.
+priv fn operation_name(e: http.EndpointContract) -> str {
+    let first = e.path.split("/").get_cloned(1) ?? ""
+    if first.is_empty() || first.starts_with("{") { e.operation.clone() } else { "${first.replace("-", "_")}_${e.operation}" }
+}
+
+priv fn operation(e: http.EndpointContract, name: str, mut used: Vec<str>) -> str {
+    let params: Vec<str> = []
+    let body: str = ""
+    for p in e.params {
+        let place = match p.location { .Path => "path", .Query => "query", .Header => "header", .Cookie => "cookie", .Body | .Form | .RawBody => "" }
+        if !place.is_empty() {
+            // Leaving out a parameter is the way to send none.
+            let t = inside(p.type_name, "Option") ?? p.type_name.clone()
+            params.push("{\"name\":${quoted(p.wire_name)},\"in\":\"$place\",\"required\":${p.required || p.location is .Path},\"schema\":${schema_named(t, mut used)}}")
+        } else {
+            let media = match p.location { .Form => "application/x-www-form-urlencoded", .RawBody => "application/octet-stream", _ => "application/json" }
+            let schema = if p.location is .Body { schema_named(p.type_name, mut used) } else { "{}" }
+            body = ",\"requestBody\":{\"required\":${p.required},\"content\":{\"$media\":{\"schema\":$schema}}}"
+        }
+    }
+    let content = match e.response_type {
+        "" | "()" | "Response" => "",
+        "str" => ",\"content\":{\"text/plain\":{\"schema\":{\"type\":\"string\"}}}",
+        "Html" => ",\"content\":{\"text/html\":{\"schema\":{\"type\":\"string\"}}}",
+        t => ",\"content\":{\"application/json\":{\"schema\":${schema_named(t, mut used)}}}",
+    }
+    // An action that builds its own response also chooses its own status.
+    let status = if e.response_type == "Response" { "2XX" } else { "${e.status}" }
+    let problem = "{\"description\":\"What went wrong\",\"content\":{\"application/problem+json\":{\"schema\":{\"$$ref\":\"#/components/schemas/Problem\"}}}}"
+    "{\"operationId\":${quoted(name)},\"summary\":${quoted(e.summary)},\"parameters\":[${std.text.join(params, ",")}]$body,\"responses\":{\"$status\":{\"description\":\"Done\"$content},\"default\":$problem}}"
+}
+
+/// The description, and the names of types it mentions but can't describe.
+pub fn describe(contract: http.ApiContract, shapes: [str]) -> (str, Vec<str>) {
+    let used: Vec<str> = []
+    let names: Vec<str> = []
+    let done: Vec<str> = []
+    let paths: Vec<str> = []
+    for e in contract.endpoints {
+        if done.contains(e.path) { continue }
+        done.push(e.path.clone())
+        let methods: Vec<str> = []
+        for o in contract.endpoints {
+            if o.path != e.path { continue }
+            let name = operation_name(o)
+            if names.contains(name) { name = "${std.text.ascii_lower_str(method_name(o.method))}_${o.path.replace("/", "_").replace("{", "").replace("}", "").replace("*", "")}" }
+            names.push(name.clone())
+            methods.push("\"${std.text.ascii_lower_str(method_name(o.method))}\":${operation(o, name, mut used)}")
+        }
+        paths.push("${quoted(e.path.replace("{*", "{"))}:{${std.text.join(methods, ",")}}")
+    }
+    let parts: Vec<str> = []
+    for s in shapes { parts.push(s.clone()) }
+    for s in own_shapes() { parts.push(s.clone()) }
+    let components = std.text.join(parts, ",")
+    // Types inside other types count too.
+    for piece in components.split("#/components/schemas/") {
+        if piece.starts_with("\"") { continue }
+        let name = (piece.split("\"").get_cloned(0) ?? "").clone()
+        if !used.contains(name) { used.push(name) }
+    }
+    let missing: Vec<str> = []
+    for name in used {
+        let known = false
+        for p in parts { if p.starts_with("\"$name\":") { known = true } }
+        if !known { missing.push(name.clone()) }
+    }
+    ("{\"openapi\":\"3.1.0\",\"info\":{\"title\":\"API\",\"version\":\"1\"},\"paths\":{${std.text.join(paths, ",")}},\"components\":{\"schemas\":{$components}}}\n", missing)
+}
+
+priv fn print_description(contract: http.ApiContract, shapes: [str]) -> u8 needs { std.sys.Stdio } {
+    let (text, missing) = describe(contract, shapes)
+    if !missing.is_empty() {
+        std.sys.Stdio.eprintln("these types are in the API, but not described: ${std.text.join(missing, ", ")}\nGive each `@derive(hemo.Shape)`, and add `hemo.Shape.shape<TYPE>()` to `shapes` in app/app.blood")
+        return 1
+    }
+    std.sys.Stdio.write_out(text) catch { _ => return 1 }
+    0
+}

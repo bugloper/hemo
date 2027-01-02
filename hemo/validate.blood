@@ -1,7 +1,7 @@
 /// Checking input before it is used.
 namespace hemo
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, Eq, Show, hemo.Shape)
 pub struct FieldError { pub field: str, pub message: str }
 
 /// Everything wrong with one input. All problems are reported together.

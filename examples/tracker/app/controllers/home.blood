@@ -1,6 +1,6 @@
 namespace tracker
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, hemo.Shape, Eq, Show)
 pub struct Welcome { pub message: str }
 
 @derive(http.Api)

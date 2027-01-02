@@ -22,7 +22,7 @@ pub struct NewUser { pub email: str, pub password_hash: str }
 pub struct NewPassword { pub password_hash: str }
 
 /// What clients see of an account.
-@derive(std.Json)
+@derive(std.Json, hemo.Shape)
 pub struct Profile { pub id: i64, pub email: str, pub role: str, pub verified: bool }
 
 pub fn User.profile(u: User) -> Profile { Profile { id: u.id, email: u.email.clone(), role: u.role.clone(), verified: u.verified_at is .Some(_) } }
@@ -49,13 +49,13 @@ pub fn require_admin() -> User needs { sql.Db, hemo.Identity } fails { hemo.Erro
 }
 
 /// What someone types to sign up or log in.
-@derive(std.Json)
+@derive(std.Json, hemo.Shape)
 pub struct Credentials { pub email: str, pub password: str }
 
-@derive(std.Json)
+@derive(std.Json, hemo.Shape)
 pub struct PasswordChange { pub current: str, pub password: str }
 
-@derive(std.Json)
+@derive(std.Json, hemo.Shape)
 pub struct EmailAddress { pub email: str }
 
 /// What the page behind a reset link sends.
@@ -63,7 +63,7 @@ pub struct EmailAddress { pub email: str }
 pub struct ResetForm { pub password: str }
 
 /// `days` until it stops working; 0 is never.
-@derive(std.Json)
+@derive(std.Json, hemo.Shape)
 pub struct NewToken { pub name: str, pub can_write: bool, pub days: i64 }
 
 /// The only time the token is shown.

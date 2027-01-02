@@ -1,0 +1,20 @@
+namespace hemo
+
+@derive(std.Json, hemo.Shape)
+struct Pet { id: i64, name: str, tag: Option<str>, notes: Vec<str>, born: Time }
+
+test "a shape lists a type's JSON fields" {
+    let text = Shape.shape<Pet>()
+    assert text.starts_with("\"Pet\":{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"integer\"")
+    assert text.contains("\"tag\":{\"anyOf\":[{\"type\":\"string\"},{\"type\":\"null\"}]}")
+    assert text.contains("\"notes\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}")
+    assert text.ends_with("\"required\":[\"id\",\"name\",\"notes\",\"born\"]}")
+}
+
+@derive(std.Json, hemo.Shape)
+struct Odd { @std.Json(rename: "type") kind: str, size: i64 = 3 }
+
+test "a shape and std.Json agree about defaults" {
+    assert (try std.json.decode<Odd>("{\"type\":\"x\"}")) is .Ok(_)
+    assert Shape.shape<Odd>().contains("\"kind\":") && Shape.shape<Odd>().ends_with("\"required\":[\"kind\"]}")
+}

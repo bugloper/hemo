@@ -73,6 +73,52 @@ Every route needs `body_plan: .Worker`. Without it an action would block the eve
 
 `hemo.Current.request_id()` returns the request's ID inside an action that declares `needs { hemo.Current }`.
 
+## Your API for others
+
+### A description
+
+```sh
+hemo openapi     # writes openapi.json
+```
+
+It's an [OpenAPI 3.1](https://spec.openapis.org/oas/v3.1.0) document with every route, parameter, body and answer, for tools that make clients and documentation. `bunx openapi-typescript openapi.json -o api.d.ts` makes TypeScript types, for example. It's only a file: the app doesn't serve it, and you decide who gets it.
+
+Scaffolds describe their own types. Do the same for yours, or `hemo openapi` names the ones that are missing:
+
+```blood
+@derive(std.Json, hemo.Shape)
+pub struct Summary { pub open: i64, pub done: i64 }
+
+// in app/app.blood
+fn shapes() -> Vec<str> { [hemo.Shape.shape<Summary>()] }
+```
+
+- **Answers you build yourself,** as `http.Response`, and forms are listed without their fields. So is a body that an action reads from the request itself, such as an upload, and what it needs to sign in.
+- **A field that `@std.Json(rename: ...)` renames** is described under its name in Blood, because a derive can't see another's settings.
+
+### Limits
+
+```blood
+// in app/app.blood
+fn limits() -> Vec<hemo.Limit> { [hemo.Limit { route: "POST /posts", most: 10, seconds: 60 }] }
+```
+
+One address can then send 10 at once, and after that one every 6 seconds. More get 429, with `Retry-After`. The route is written as `hemo routes` prints it, and the app doesn't start if there's no such route.
+
+- **Each process counts for itself,** and a deploy or restart starts again from zero.
+- **The address comes from Caddy,** in the last entry of `X-Forwarded-For`. If people can reach the app without Caddy, they can make one up. If there's another proxy in front of Caddy, such as Cloudflare, all visitors count as that proxy.
+- **An IPv6 customer** has billions of addresses, so the first half of the address (its /64) is what counts.
+
+### Other sites
+
+Pages on other sites can't read your answers or change anything, until you list them:
+
+```sh
+HEMO_CORS_ORIGINS=https://app.example.com,http://localhost:5173
+```
+
+They never get a user's cookies, so they sign in with API tokens. hemo refuses a change from another site that comes with a cookie, listed or not. `*` lists every site, for a public API.
+
 ## Pages
 
 `hemo generate scaffold Post title:str 'body:str?' --html` makes the same thing for people with a browser: pages to list, read, create, change and delete posts, with each error beside its field. Without `--html` you get a JSON API.
@@ -172,8 +218,8 @@ let user = require_verified()?                 // or 403; also current_user() an
 
 - **Passwords** are hashed with Argon2id. The code is yours to change in `app/models/user.blood`.
 - **Sessions** last 14 days and are kept in Postgres, which holds only a hash of each token.
-- **Guessing** stops after 10 attempts on one account in 15 minutes, with 429. The cost is that someone can deliberately lock an account's login for that long; existing sessions keep working. hemo doesn't limit by address, so do that in your proxy.
-- **Other sites** can't make a browser change anything: hemo refuses such requests with 403. This covers every route, not just accounts, so a browser app on another domain can't call the API.
+- **Guessing** stops after 10 attempts on one account in 15 minutes, with 429. The cost is that someone can deliberately lock an account's login for that long; existing sessions keep working. To limit by address as well, add a [limit](#limits) for `POST /account/session`.
+- **Other sites** can't make a browser change anything: hemo refuses such requests with 403. This covers every route, not just accounts. You can [let some sites in](#other-sites), without cookies.
 - **Signing up** with a taken address answers 409, which reveals that it has an account.
 
 ## Jobs
@@ -353,6 +399,7 @@ Read from the environment, then `.env`, then these defaults:
 | `OTEL_SERVICE_NAME` | see `.env.example` | The app's name there. A deploy sets it |
 | `HEMO_ALERT_EMAIL` | none | Who gets an email about new and returning issues. In production it needs `SMTP_URL` and `MAIL_FROM` |
 | `HEMO_BROWSER_ERRORS` | `false` | Whether pages may report JavaScript errors |
+| `HEMO_CORS_ORIGINS` | none | Other sites whose pages may use the API, without cookies |
 | `SENTRY_DSN` | none | Where to send errors as well: `https://KEY@HOST/PROJECT` |
 | `HEMO_RELEASE` | none | The running version, shown on issues. A deploy sets it |
 | `HEMO_DRAIN_MS` | `10000` | How long open requests get at shutdown |

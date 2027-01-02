@@ -34,8 +34,13 @@ priv fn context_of(boot_id: u64, env: Env, url: str, meta: http.RequestMeta) -> 
 /// Whether a browser sent this request from another site's page. Such a request carries the user's
 /// cookies, so it may read but never change anything. Every current browser sends `Sec-Fetch-Site`;
 /// `Origin` covers older ones. Other programs send neither, and don't hold a user's cookies.
-priv fn is_cross_site(req: http.Request) -> bool {
+/// A site in `HEMO_CORS_ORIGINS` may change things too, but only without cookies.
+priv fn is_cross_site(req: http.Request, sites: Vec<str>) -> bool {
     match req.method() { .Get | .Head | .Options => return false, _ => () }
+    if !sites.is_empty() && req.header("Cookie") is .None {
+        let from = std.text.ascii_lower_str(req.header("Origin") ?? "")
+        if !from.is_empty() && (sites.contains(from) || sites.contains("*")) { return false }
+    }
     if req.header("Sec-Fetch-Site") is .Some(site) { return site != "same-origin" && site != "none" }
     let .Some(origin) = req.header("Origin") else { return false }
     let host = std.text.ascii_lower_str(req.header("Host") ?? "")
@@ -60,18 +65,24 @@ pub fn method_name(m: http.Method) -> str {
 
 /// Runs the application and writes one log line. The query string is left out because it often
 /// carries secrets.
-priv fn answer(boot_id: u64, env: Env, url: str, meta: http.RequestMeta, mut req: http.Request) -> http.Response needs { App, Recorder, std.Log, std.sys.Clock } {
+priv fn answer(boot_id: u64, env: Env, url: str, meta: http.RequestMeta, mut req: http.Request) -> http.Response needs { App, Guard, Recorder, std.Log, std.sys.Clock } {
     let started = std.sys.Clock.now()
     let route: str = if req.pattern.is_empty() { "(no route)" } else { req.pattern.clone() }
     let context = context_of(boot_id, env, url, meta)
     context.notice = notice_in(env, req)
     Recorder.begin(digest_of(credentials(context, req)))
-    let response = if req.match_status == 405 {
+    let sites = Guard.sites()
+    let preflight: Option<http.Response> = if req.match_status == 405 && !sites.is_empty() { req.cors_preflight(cors(sites)) } else { .None }
+    let response = if preflight is .Some(r) {
+        r.clone()
+    } else if req.match_status == 405 {
         http.Response.status_problem(405).with_header("Allow", req.allow)
     } else if req.match_status == 404 || req.route_id == http.NO_ROUTE {
         http.Response.status_problem(404)
-    } else if is_cross_site(req) {
+    } else if is_cross_site(req, sites) {
         http.Response.status_problem(403)
+    } else if Guard.too_many("${method_name(req.method())} $route", address_of(req)) is .Some(wait) {
+        http.Response.status_problem(429).with_header("Retry-After", "$wait")
     } else {
         App.handle(context, mut req)
     }
@@ -89,6 +100,7 @@ priv fn answer(boot_id: u64, env: Env, url: str, meta: http.RequestMeta, mut req
         .Str("request_id", id),
     ])
     response = response.with_header("X-Request-Id", id)
+    if !sites.is_empty() { req.apply_cors(mut response, cors(sites)) }
     response
 }
 
@@ -100,7 +112,7 @@ priv fn default_header(mut head: http.ResponseHead, name: str, value: str) {
 }
 
 /// The reactor side. It answers health checks itself, so they work while every worker is busy.
-pub layer Edge: http.Exchange needs { App, Boot, Readiness, StaticFiles, Console, Recorder, std.Log, std.sys.Clock } {
+pub layer Edge: http.Exchange needs { App, Boot, Guard, Readiness, StaticFiles, Console, Recorder, std.Log, std.sys.Clock } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         App.routes(mut b)?
         b.add_with_plan(.Get, "/up", UP_ID, .Discard)?

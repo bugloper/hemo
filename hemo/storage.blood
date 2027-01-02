@@ -10,7 +10,7 @@ pub shareable service Storage {
 }
 
 /// A saved file. Refer to it from your own tables with `file_id BIGINT REFERENCES hemo_files (id)`.
-@derive(std.Json, sql.Row, Eq, Show)
+@derive(std.Json, sql.Row, Eq, Show, hemo.Shape)
 pub struct File {
     pub id: i64,
     pub name: str,

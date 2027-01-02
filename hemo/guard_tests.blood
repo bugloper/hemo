@@ -1,0 +1,81 @@
+namespace hemo
+
+layer LimitedApp: App {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { DemoRoutes.add(mut b)? }
+    fn handle(context: Context, mut req: http.Request) -> http.Response {
+        provide { Current.Of(context), Demo.Live, Demo.Http.App } { http.App.handle(mut req) }
+    }
+    fn limits() -> Vec<Limit> { [Limit { route: "GET /hello/{name}", most: 3, seconds: 60 }] }
+}
+fn DemoRoutes.add(mut b: http.RouterBuilder) fails { http.RouteConflict } { let _ = http.ApiTable.register<Demo.Http.Routes>(mut b, 0)? }
+
+fn hello_from(address: str) -> http.TestRes needs { http.Exchange } {
+    http.call_exchange(http.TestReq.get("/hello/ada").header("X-Forwarded-For", address))
+}
+
+test "limits: each address has its own, the last one named counts, and other routes are free" {
+    provide { LimitedApp, Testing } {
+        for _ in 0..3 { assert hello_from("203.0.113.1").status == 200 }
+        let refused = hello_from("203.0.113.1")
+        assert refused.status == 429 && refused.header("Retry-After") is .Some(s) && s == "20"
+        // Only Caddy's own addition, at the end, is believed.
+        assert hello_from("198.51.100.9, 203.0.113.1").status == 429
+        assert hello_from("203.0.113.1, 203.0.113.2").status == 200
+        assert hemo.testing.get("/id").status == 200
+        // One customer's IPv6 addresses count together.
+        for i in 1..4 { assert hello_from("2001:db8:0:1::$i").status == 200 }
+        assert hello_from("2001:db8:0:1:ffff::9").status == 429 && hello_from("2001:db8:0:2::1").status == 200
+    }
+}
+
+fn is_wrong(route: str, most: u64, seconds: u64) -> bool { limit_problem([Limit { route: route.clone(), most, seconds }], Demo.Http.contract()) is .Some(_) }
+
+test "limits: a misspelled route or an impossible number stops the app" {
+    assert !is_wrong("GET /hello/{name}", 1, 1) && is_wrong("GET /helo/{name}", 1, 1) && is_wrong("PUT /hello/{name}", 1, 1)
+    assert is_wrong("GET /hello/{name}", 0, 1) && is_wrong("GET /hello/{name}", 1, 0)
+}
+
+test "other sites: the setting" {
+    assert parse_sites("")?.is_empty() && parse_sites("https://App.example.com, http://localhost:5173")? == ["https://app.example.com", "http://localhost:5173"] && parse_sites("*")? == ["*"]
+    for bad in ["example.com", "https://", "https://a.com/", "https://*.a.com", "https://u@a.com", "ftp://a.com"] { assert (try parse_sites(bad)) is .Err(_) }
+}
+
+layer Friend: Guard {
+    fn too_many(_route: str, _address: str) -> Option<u64> { .None }
+    fn sites() -> Vec<str> { ["https://friend.test"] }
+}
+
+fn from_site(move req: http.TestReq, site: str) -> http.TestRes needs { http.Exchange } {
+    http.call_exchange(req.header("Origin", site).header("Sec-Fetch-Site", "cross-site").header("Content-Type", "application/json"))
+}
+fn allowed(r: http.TestRes) -> str { (r.header("Access-Control-Allow-Origin") ?? "").to_owned() }
+
+test "other sites: one that is listed can read and write, without cookies, and others can't" {
+    provide { DemoApp, Friend, Recorder.None, Console.Closed, StaticFiles.None, std.Log.Null, std.sys.Clock.Fixed, Readiness.Always, Boot.Test, Edge } {
+        let friend = "https://friend.test"
+        let ask = from_site(http.TestReq.options("/hello").header("Access-Control-Request-Method", "POST"), friend)
+        assert ask.status == 204 && allowed(ask) == friend
+        assert ask.header("Access-Control-Allow-Headers") is .Some(h) && h.contains("Authorization")
+        let made = from_site(http.TestReq.post("/hello").body_text("{\"name\":\"bo\"}"), friend)
+        assert made.status == 201 && allowed(made) == friend && !made.has_header("Access-Control-Allow-Credentials")
+        // An error can be read too.
+        assert allowed(from_site(http.TestReq.get("/fail/missing"), friend)) == friend
+        assert from_site(http.TestReq.post("/hello").body_text("{\"name\":\"bo\"}").header("Cookie", "a=b"), friend).status == 403
+        let stranger = from_site(http.TestReq.post("/hello").body_text("{\"name\":\"bo\"}"), "https://stranger.test")
+        assert stranger.status == 403 && allowed(stranger) == ""
+        assert allowed(from_site(http.TestReq.get("/id"), "https://stranger.test")) == ""
+    }
+    provide { DemoApp, Testing } {
+        assert from_site(http.TestReq.options("/hello"), "https://friend.test").status == 405
+        assert allowed(from_site(http.TestReq.get("/id"), "https://friend.test")) == ""
+    }
+}
+
+test "description: parameters, bodies, answers, and a type that can't be described" {
+    let (text, missing) = describe(Demo.Http.contract(), [])
+    assert missing == ["Greeting"]
+    let (whole, none) = describe(Demo.Http.contract(), ["\"Greeting\":{\"type\":\"object\"}"])
+    assert none.is_empty()
+    let _ = std.json.decode<std.json.Value>(whole)?
+    for part in ["\"/hello/{name}\":{\"get\":", "\"operationId\":\"hello_create\"", "\"name\":\"name\",\"in\":\"path\",\"required\":true", "\"201\":{\"description\":\"Done\",\"content\":{\"application/json\":{\"schema\":{\"$$ref\":\"#/components/schemas/Greeting\"}}}}"] { assert whole.contains(part) }
+}

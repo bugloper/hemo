@@ -2,7 +2,7 @@
 namespace hemo
 
 /// An API token as its owner sees it. The token itself is shown once, when it is created.
-@derive(std.Json, sql.Row, Eq, Show)
+@derive(std.Json, sql.Row, Eq, Show, hemo.Shape)
 pub struct ApiToken {
     pub id: i64,
     pub name: str,

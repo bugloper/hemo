@@ -25,6 +25,9 @@ blood pkg lock
 "$hemo" generate scaffold Note book:references text:str --html
 echo "User-agent: *" > public/robots.txt
 "$hemo" generate auth
+# GNU and BSD sed disagree about -i.
+sed 's|fn limits() -> Vec<hemo.Limit> { \[\] }|fn limits() -> Vec<hemo.Limit> { [hemo.Limit { route: "GET /", most: 20, seconds: 60 }] }|' app/app.blood > ../app.blood
+mv ../app.blood app/app.blood
 blood check --all-errors
 # An app with an older hemo gets this one back.
 git init -q . && echo "// older" >> vendor/hemo/app.blood && echo "// gone" > vendor/hemo/gone.blood
@@ -34,9 +37,10 @@ git add -A && git -c user.name=ci -c user.email=ci@example.com commit -qm "an ol
 "$hemo" db create
 "$hemo" db migrate
 "$hemo" test
+"$hemo" openapi
 blood build --release -o bin/smoke
 
-./bin/smoke >server.log 2>&1 &
+HEMO_CORS_ORIGINS=https://friend.example ./bin/smoke >server.log 2>&1 &
 server=$!
 for _ in 1 2 3 4 5 6 7 8 9 10; do
     if curl -fs "http://127.0.0.1:$PORT/ready" >/dev/null; then break; fi
@@ -59,6 +63,7 @@ curl -fsS -b cookies "http://127.0.0.1:$PORT/account" | grep -q '"verified":true
 curl -fsS "http://127.0.0.1:$PORT/hemo" | grep -q "POST /account"
 curl -fsS "http://127.0.0.1:$PORT/hemo/logo.svg" | cmp - "$(dirname "$hemo")/../docs/assets/hemo.svg"
 curl -fsS "http://127.0.0.1:$PORT/metrics" | grep -q '^hemo_queries_total{method="POST",route="/posts"} 1$'
+python3 "$(dirname "$hemo")/../scripts/check-api.py" openapi.json "http://127.0.0.1:$PORT"
 kill -TERM "$server"
 wait "$server" || { cat server.log; exit 1; }
 server=

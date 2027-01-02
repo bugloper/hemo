@@ -143,6 +143,12 @@ priv fn Plan.mount(mut p: Plan, thing: str, path: str) fails { Refused } {
     p.app = insert_above(file, p.app, "provide", "$thing.Live,")?
 }
 
+/// Describes types for `hemo openapi`. Apps made before it existed have no place for them.
+priv fn Plan.describe(mut p: Plan, types: [str]) fails { Refused } {
+    if !p.app.contains("// hemo:shape\n") { return }
+    for t in types { p.app = insert_above("app/app.blood", p.app, "shape", "hemo.Shape.shape<$t>(),")? }
+}
+
 /// Adds a controller to the app in the current directory and mounts it.
 pub fn new_controller(raw: str) -> Vec<str> needs { std.sys.Fs } fails { Refused, std.sys.IoError, std.Malformed } {
     let thing = type_name(raw, "controller")?
@@ -225,6 +231,7 @@ pub fn new_scaffold(raw: str, specs: [str]) -> Vec<str> needs { std.sys.Fs, std.
     let p = open_app()?
     p.model(thing, fields)?
     p.mount(things, table)?
+    p.describe([thing.clone(), "${thing}Input"])?
     p.add("app/controllers/$table.blood", RESOURCE.replace("Things", things).replace("Thing", thing))?
     let sample: str = ""
     let child = false
@@ -309,6 +316,7 @@ pub fn new_pages(raw: str, specs: [str]) -> Vec<str> needs { std.sys.Fs, std.sys
 pub fn new_auth() -> Vec<str> needs { std.sys.Fs, std.sys.Clock } fails { Refused, std.sys.IoError, std.Malformed } {
     let p = open_app()?
     p.mount("Account", "account")?
+    p.describe(["Profile", "Credentials", "PasswordChange", "EmailAddress", "NewToken"])?
     p.app = insert_above("app/app.blood", p.app, "provide", "hemo.Identity.Of(hemo.credentials(context, req)),")?
     p.app = insert_above("app/app.blood", p.app, "job", "\"account.reset\" => mail_reset(job.input<str>()?)?,")?
     p.migration("create_users",

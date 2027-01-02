@@ -1,6 +1,6 @@
 namespace tracker
 
-@derive(sql.Table, std.Json, Show)
+@derive(sql.Table, std.Json, hemo.Shape, Show)
 @sql.Table(name: "attachments")
 pub struct Attachment {
     pub id: i64,

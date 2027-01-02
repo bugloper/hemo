@@ -116,7 +116,7 @@ test "files in public/ are served, and nothing beside them" {
         std.sys.write_text("$dir/public/app.css", "body{}")?
         std.sys.write_text("$dir/public/.env", "secret")?
         std.sys.write_text("$dir/public/img/a b.svg", "<svg/>")?
-        provide { DemoApp, Recorder.None, Console.Closed, std.Log.Null, Readiness.Always, Boot.Test, StaticFiles.In("$dir/public"), Edge } {
+        provide { DemoApp, Guard.None, Recorder.None, Console.Closed, std.Log.Null, Readiness.Always, Boot.Test, StaticFiles.In("$dir/public"), Edge } {
             let css = hemo.testing.get("/app.css")
             assert css.status == 200 && css.body_text()? == "body{}"
             assert css.header("Content-Type") is .Some(t) && t.starts_with("text/css")

@@ -102,7 +102,7 @@ priv fn console_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
 
 priv fn console(route: u32, req: http.Request) -> http.Response needs { Database, Console } {
     if Console.admit(req) is .Some(refusal) { return refusal }
-    if is_cross_site(req) { return http.Response.status_problem(403) }
+    if is_cross_site(req, []) { return http.Response.status_problem(403) }
     let id = req.param(0) ?? ""
     provide { Db } {
         let page = try {

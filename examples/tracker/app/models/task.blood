@@ -1,6 +1,6 @@
 namespace tracker
 
-@derive(sql.Table, std.Json, Show)
+@derive(sql.Table, std.Json, hemo.Shape, Show)
 @sql.Table(name: "tasks")
 pub struct Task {
     pub id: i64,
@@ -14,7 +14,7 @@ pub struct Task {
 }
 
 /// What a client may set. Leave out anything they must not.
-@derive(std.Json, sql.Row, sql.Params)
+@derive(std.Json, hemo.Shape, sql.Row, sql.Params)
 pub struct TaskInput {
     pub title: str,
     pub details: Option<str>,
