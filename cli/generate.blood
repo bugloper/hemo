@@ -50,8 +50,27 @@ pub fn update_app(framework: str) -> Vec<str> needs { std.sys.Fs } fails { Refus
     changed
 }
 
+priv const REPOSITORY: str = "https://github.com/bugloper/hemo"
+
+/// Whether this app gets hemo from GitHub rather than from a copy.
+pub fn uses_git() -> bool needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.exists("package.blood")? && std.sys.Fs.read_text("package.blood")?.contains("url: \"$REPOSITORY\", rev: \"")
+}
+
+/// Moves this app to another commit of hemo, and returns the one it had.
+pub fn repin(commit: str) -> str needs { std.sys.Fs } fails { Refused, std.sys.IoError, std.Malformed } {
+    let text = std.sys.Fs.read_text("package.blood")?
+    let before = "url: \"$REPOSITORY\", rev: \""
+    let at = (text.find(before) catch { NotFound {} => fail Refused { why: "package.blood doesn't get hemo from $REPOSITORY" } }) + before.len()
+    let end = at
+    while end < text.len() && text.byte(end) != '"' { end += 1 }
+    std.sys.write_text("package.blood", "${text[0..at]}$commit${text[end..text.len()]}")?
+    text[at..end].clone()
+}
+
 /// Creates an app at `path`, with a copy of the framework from `framework` in `vendor/hemo`.
-pub fn new_app(path: str, framework: str) -> Vec<str> needs { std.sys.Fs } fails { Refused, std.sys.IoError, std.Malformed } {
+/// With `commit`, the app gets hemo from GitHub at that commit, and no copy.
+pub fn new_app(path: str, framework: str, commit: Option<str> = .None) -> Vec<str> needs { std.sys.Fs } fails { Refused, std.sys.IoError, std.Malformed } {
     let name = std.path.file_name(path) ?? ""
     if !is_app_name(name) {
         fail Refused { why: "`$name` can't be an app name: use lowercase letters, digits and `_`, starting with a letter, and not a package hemo uses" }
@@ -75,6 +94,11 @@ pub fn new_app(path: str, framework: str) -> Vec<str> needs { std.sys.Fs } fails
     for f in files {
         write_new(std.path.join(path, f.0), f.1.replace("NAME", name).replace("OTEL_SERVICE_$name=", "OTEL_SERVICE_NAME="))?
         written.push(f.0.clone())
+    }
+    if commit is .Some(c) {
+        std.sys.write_text(std.path.join(path, "package.blood"), PACKAGE.replace("NAME", name).replace("name: \"hemo\",", "name: \"hemo\", source: .Git { url: \"$REPOSITORY\", rev: \"$c\", path: \"hemo\" },"))?
+        std.sys.write_text(std.path.join(path, "workspace.blood"), GIT_WORKSPACE)?
+        return written
     }
     for f in vendored { write_new(std.path.join(path, "vendor/hemo/${f.0}"), f.1)? }
     written.push("vendor/hemo/")

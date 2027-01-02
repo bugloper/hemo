@@ -223,3 +223,16 @@ test "the server waits for the database to answer before it is ready" {
     }
     assert reached.with(|a| a.load(.Acquire))
 }
+
+test "a database's own certificate authority is taken out of its address" {
+    assert without_ca("postgres://u@h/d") == ("postgres://u@h/d", .None)
+    assert without_ca("postgres://u@h/d?sslmode=require&sslrootcert=db%20ca.crt") == ("postgres://u@h/d?sslmode=require", .Some("db ca.crt"))
+    assert without_ca("postgres://u@h/d?sslrootcert=ca.crt&sslmode=verify-full") == ("postgres://u@h/d?sslmode=verify-full", .Some("ca.crt"))
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.write_text(".env", "DATABASE_URL=postgres://u@h/d?sslrootcert=ca.crt\n")?
+        assert !is_database_url(Settings.load()?.database_url.expose())
+        std.sys.write_text("ca.crt", "PEM")?
+        let s = Settings.load()?
+        assert s.database_url.expose() == "postgres://u@h/d" && s.database_ca == "PEM"
+    }
+}

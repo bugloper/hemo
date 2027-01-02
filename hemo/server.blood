@@ -111,7 +111,7 @@ pub fn serve(settings: Settings)
             defer std.tasks.Task.cancel(move saver)
             let sender = fork { if export is .Some(e) { keep_exporting(e, out, !has_database) } }
             defer std.tasks.Task.cancel(move sender)
-            let listener = fork { if has_database { keep_listening(settings.database_url.expose()) } }
+            let listener = fork { if has_database { provide { DatabaseRoots(settings.database_ca) } { keep_listening(settings.database_url.expose()) } } }
             defer std.tasks.Task.cancel(move listener)
             let clock = fork { if has_database && !schedules.is_empty() { keep_schedule(schedules) } }
             defer std.tasks.Task.cancel(move clock)
@@ -154,7 +154,7 @@ pub fn main(settings: Settings, contract: http.ApiContract, migrations: [Migrati
     let url = settings.database_url.expose()
     if url.is_empty() {
         if !migrations.is_empty() { return boot_failed("DATABASE_URL is not set") }
-    } else if !is_database_url(url) { return boot_failed("DATABASE_URL is not a valid postgres:// URL") }
+    } else if !is_database_url(url) { return boot_failed("DATABASE_URL isn't a valid postgres:// URL, or names a certificate that can't be read") }
     if place_in(settings) is .Nowhere { return boot_failed("HEMO_STORAGE is neither a folder nor a valid s3:// URL") }
     if export_problem(settings) is .Some(why) { return boot_failed(why) }
     if alert_problem(settings) is .Some(why) { return boot_failed(why) }

@@ -6,7 +6,7 @@ priv const VERSION: str = "0.1.0"
 priv const USAGE: str = """
 usage: hemo <command>
 
-  new PATH                    create an app
+  new PATH [--git]            create an app (--git: get hemo from GitHub instead of a copy in it)
   update                      give this app the version of hemo that this command came with
   generate controller NAME    add a controller and mount it
   generate scaffold NAME FIELDS...
@@ -95,6 +95,15 @@ priv fn framework_dir() -> str needs { std.sys.Process } fails { std.sys.IoError
     std.path.join(std.path.parent(std.path.parent(exe) ?? "") ?? "", "hemo")
 }
 
+/// The commit this command was built from, if anyone can get it from GitHub.
+priv fn published_commit() -> str needs { std.sys.Process, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    let here = checkout()?
+    if !capture(["git", "-C", here.clone(), "status", "--porcelain", "--", "hemo"])?.is_empty() { fail Refused { why: "the hemo checkout at $here has changes that aren't on GitHub" } }
+    let commit = capture(["git", "-C", here.clone(), "rev-parse", "HEAD"])?
+    if capture(["git", "-C", here.clone(), "branch", "-r", "--contains", commit.clone()])?.is_empty() { fail Refused { why: "the hemo checkout at $here is at a commit that isn't on GitHub; push it, or run `git pull` there" } }
+    commit
+}
+
 priv fn report(files: Vec<str>) needs { std.sys.Stdio } fails { std.sys.IoError } {
     for f in files { std.sys.Stdio.write_out("  create  $f\n")? }
 }
@@ -108,7 +117,17 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs,
                 std.sys.Stdio.write_out("\nnext: cd ${args[1]} && blood pkg lock && hemo test && hemo server\n")?
                 0
             }
-            "update" if args.len() == 1 => {
+            "new" if args.len() == 3 && args[2] == "--git" => {
+                report(new_app(args[1], framework_dir()?, .Some(published_commit()?))?)?
+                std.sys.Stdio.write_out("\nnext: cd ${args[1]} && blood pkg lock && hemo test && hemo server\n")?
+                0
+            }
+            "update" if args.len() == 1 => if uses_git()? {
+                let now = published_commit()?
+                let old = repin(now)?
+                std.sys.Stdio.write_out(if old == now { "already at $now\n" } else { "  update  package.blood: $old to $now\n\nnext: blood pkg lock && hemo db migrate && hemo test\n" })?
+                0
+            } else {
                 // So that the old copy, and any change made to it, can be brought back.
                 if capture(["git", "ls-files", "--", "vendor/hemo/package.blood"])?.is_empty() || !capture(["git", "status", "--porcelain", "--", "vendor/hemo"])?.is_empty() {
                     fail Refused { why: "commit vendor/hemo to git first, so that you can see what the update changes and undo it" }

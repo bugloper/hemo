@@ -175,3 +175,8 @@ Made while adding F4, not reviewed:
 107. **Translations are Blood structs, not files of strings.** The compiler then finds every text that is missing, and there is no format to learn. The cost is that a translator edits source code.
 108. **`hemo dev` is a small shell script,** like `hemo observe`. Blood has no watch mode. It looks for newer files twice a second.
 109. **Attachments are kept in the job** rather than as references to stored files, so an email doesn't change if its file does.
+
+Made while adding F5, not reviewed:
+
+110. **Copying hemo into the app stays the default.** It works offline, and hemo is young enough that people will want to read and change it. `--git` is for those who don't.
+111. **`--git` pins a commit, not a branch or a version,** so a build today and one next year get the same code. There is no released version to name yet.

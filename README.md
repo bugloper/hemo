@@ -47,6 +47,8 @@ blood pkg lock && hemo db migrate && hemo test
 
 `hemo update` replaces only `vendor/hemo`. It first asks you to commit that folder, so git can show what changed and bring it back.
 
+To keep hemo out of your repository, make the app with `hemo new blog --git`. Its `package.blood` then names a commit of hemo on GitHub, `package.lock` holds the hash of what was fetched, and `hemo update` moves it to the commit your `hemo` command was built from. Building needs the network the first time.
+
 ## Controllers
 
 ```sh
@@ -451,7 +453,7 @@ Read from the environment, then `.env`, then these defaults:
 |---|---|---|
 | `HEMO_ENV` | `development` | `development`, `test` or `production`. Production logs JSON and sends HSTS |
 | `HOST`, `PORT` | `127.0.0.1`, `3000` | IPv4 address and port |
-| `DATABASE_URL` | none | Required once the app has migrations |
+| `DATABASE_URL` | none | Required once the app has migrations. See [below](#a-database-on-another-machine) if it isn't on this machine |
 | `TEST_DATABASE_URL` | none | Tests create and drop schemas here |
 | `HEMO_DB_POOL` | `8` | Most database connections |
 | `HEMO_DB_TIMEOUT_MS` | `5000` | Postgres cancels slower statements. `0` turns this off |
@@ -473,6 +475,16 @@ Read from the environment, then `.env`, then these defaults:
 | `SENTRY_DSN` | none | Where to send errors as well: `https://KEY@HOST/PROJECT` |
 | `HEMO_RELEASE` | none | The running version, shown on issues. A deploy sets it |
 | `HEMO_DRAIN_MS` | `10000` | How long open requests get at shutdown |
+
+### A database on another machine
+
+Add `?sslmode=verify-full`, so that the connection is encrypted and only the right server is accepted. Many providers sign certificates themselves. Download theirs and name the file too:
+
+```
+DATABASE_URL=postgres://user:password@host:5432/app?sslmode=verify-full&sslrootcert=db-ca.crt
+```
+
+hemo then trusts only that authority for the database. The server must support TLS 1.3. Without `sslmode`, a server that offers no encryption gets a plain connection.
 
 Running a Linux app without `hemo setup`? Also set `MALLOC_MMAP_THRESHOLD_=1048576` in its real environment, not in `.env`. Without it, each worker keeps about 19 MB after hashing a password.
 

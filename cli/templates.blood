@@ -23,6 +23,22 @@ priv const WORKSPACE: str = r#"Workspace {
 }
 "#
 
+/// For an app that gets hemo from GitHub. Each grant is what one of hemo's own packages may use.
+priv const GIT_WORKSPACE: str = r#"Workspace {
+    members: ["."]
+    toolchain: "0.0.28"
+    grants: [
+        Grant { via: ["hemo", "config"], source: .Blood, caps: [.Env, .Fs] }
+        Grant { via: ["hemo", "log"], source: .Blood, caps: [.Clock, .Env, .Fs, .Stdio] }
+        Grant { via: ["hemo", "pg"], source: .Blood, caps: [.Clock, .Fs, .Net, .Random] }
+        Grant { via: ["hemo", "schedule"], source: .Blood, caps: [.Clock] }
+        Grant { via: ["hemo", "sql.pg"], source: .Blood, caps: [.Clock, .Fs, .Net, .Random] }
+        Grant { via: ["hemo", "tls"], source: .Blood, caps: [.Fs] }
+        Grant { via: ["hemo", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
+    ]
+}
+"#
+
 priv const MAIN: str = r#"namespace NAME
 
 pub fn main() -> u8 {

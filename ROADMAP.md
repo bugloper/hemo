@@ -12,7 +12,7 @@ The [vision](docs/HEMO_VISION.md) is a whole platform. This is the order to buil
 | **F2. APIs** (built) | OpenAPI description, rate limits per route, access from other sites (CORS) | A client made from the description passes its tests; limits hold under load |
 | **F3. Live** (built) | Pages that update themselves, over server-sent events. WebSockets wait for Blood | 1,000 open connections don't starve ordinary requests, and survive a deploy by reconnecting |
 | **F4. Comfort** (built) | `hemo dev` with restart on change, associations, email templates and attachments, translations | The example app uses each |
-| **F5. Connections** | TLS to Postgres, a real mail provider, Git dependency instead of a copied framework | Each tried against the real thing |
+| **F5. Connections** (a real mail provider is left) | TLS to Postgres, a real mail provider, Git dependency instead of a copied framework | Each tried against the real thing |
 
 ## Then: the platform (P)
 
@@ -58,6 +58,8 @@ Why this order:
 | Associations, `hemo.find_all`, `hemo generate mail` | Tested, also in CI with a generated app |
 | HTML emails and attachments | Tested. Sent to a local SMTP server and read back with another parser. Not yet through a real mail provider |
 | Languages | Tested |
+| TLS to Postgres, with a provider's own authority | Settings tested. Checked live with Postgres on a Mac that accepts only TLS: it was refused without the authority, with another one, and under another name. Not yet with a managed database |
+| `hemo new --git` | Tested. By hand, an app built and passed its tests with hemo fetched from GitHub |
 | `hemo new`, `hemo generate controller` | Tested; output compiled and run by hand |
 | Worker pool, 503 when full, body limit, graceful shutdown | Checked live only |
 | `hemo server`, `hemo routes`, `hemo test` | Checked live only |

@@ -7,6 +7,7 @@ hemo is experimental and needs Blood v0.0.28. What has and hasn't been tried is 
 - **Apps:** `hemo new`, and generators for controllers, models, scaffolds, migrations and accounts. `hemo update` gives an app a newer hemo.
 - **Requests:** a worker pool that refuses work when full and finishes open requests before stopping, security headers, request IDs, and refusal of changes sent from other sites.
 - **Pages:** `hemo generate scaffold --html`, with a layout, forms that show their errors, messages after a redirect, and files served from `public/`.
+- **Connections:** `sslrootcert` in `DATABASE_URL` names the authority that signed the database's certificate. `hemo new --git` gets hemo from GitHub instead of copying it into the app.
 - **Comfort:** `hemo dev` restarts the app after each change; `post:references` connects models in both directions; emails can have HTML and attachments, and `hemo generate mail` writes one; `hemo.Current.language` picks the reader's language.
 - **Live pages:** `hemo.changed` makes every open page that shows something fetch it again, through `hemo.live` and `/hemo/live.js`.
 - **Your API for others:** `hemo openapi` describes it as OpenAPI 3.1, routes can have limits for each address, and `HEMO_CORS_ORIGINS` lets pages on other sites use it with API tokens.
