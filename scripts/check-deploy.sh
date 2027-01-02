@@ -126,6 +126,19 @@ watch=$!
 git -c user.name=ci -c user.email=ci@localhost commit -q --allow-empty -m two
 "$hemo" deploy production
 "$hemo" rollback production
+# A new database password while requests run, and one that can't start changes nothing.
+"$hemo" secrets rotate production DATABASE_URL
+echo 0 | "$hemo" secrets set production HEMO_MAX_IN_FLIGHT
+if "$hemo" secrets rotate production DATABASE_URL; then fail "a rotation worked although the app couldn't start"; fi
+"$hemo" secrets undo production
+"$hemo" secrets rotate production DATABASE_URL
+in_database "SELECT string_agg(rolname, ' ') FROM pg_authid WHERE rolname LIKE 'shop%' AND rolpassword IS NOT NULL" | grep '^shop$' || fail "the old database password still works"
+echo gone | "$hemo" secrets set production OLD_KEY
+"$hemo" secrets revoke production OLD_KEY
+if sudo grep -rq OLD_KEY= /etc/hemo; then fail "a revoked secret is still on the server"; fi
+"$hemo" secrets history production | tee ../secrets.log
+grep -q ' revoke *OLD_KEY ' ../secrets.log || fail "the revoke isn't in the history"
+if grep -q gone ../secrets.log; then fail "the history shows a value"; fi
 printf '#!/bin/sh\n[ "$1" = db ] || { echo "I am broken"; exit 1; }\n' > ../broken
 if ssh -o UserKnownHostsFile=infra/.state/known_hosts "$admin@127.0.0.1" sudo hemo-release shop deploy \
     20990101000000-abcdef0 "$(sha256sum ../broken | cut -d' ' -f1)" "$(realpath ../broken)" > ../broken.log 2>&1; then fail "a broken release was accepted"; fi

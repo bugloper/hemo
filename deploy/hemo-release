@@ -7,7 +7,7 @@ umask 077
 app=$1 command=$2
 shift 2
 [[ $app =~ ^[a-z][a-z0-9_]*$ ]] || { echo "bad app name" >&2; exit 2; }
-home=/srv/$app env=/etc/hemo/$app.env backup_env=/etc/hemo/$app.backup.env
+home=/srv/$app env=/etc/hemo/$app.env backup_env=/etc/hemo/$app.backup.env versions=/etc/hemo/$app.versions
 
 # Output may go to a connection that is gone, which must not stop a deploy.
 trap '' HUP PIPE
@@ -21,6 +21,7 @@ die() {
 }
 
 lock() { exec 9>"/run/hemo-$app.lock"; flock -n 9 || die "another deploy is running"; }
+lock_secrets() { exec 7>"/run/hemo-$app-secrets.lock"; flock -n 7 || die "the secrets are being changed by someone else"; }
 lock_backup() { exec 8>"/run/hemo-$app-backup.lock"; flock -n 8 || die "a backup is running"; }
 files=/var/lib/hemo/$app # uploads, unless HEMO_STORAGE says otherwise
 active_slot() { cat "$home/active" 2>/dev/null || true; }
@@ -184,6 +185,7 @@ activate() { # release id, how, by whom
     echo "$new" > "$home/active"
     after_switch "$new" "$old"
     record "$id" "$2" "${3:--}"
+    note started "$id" "${3:--}"
     say "serving $id"
 
     if [ -n "$old" ]; then
@@ -218,6 +220,31 @@ set_line() { # file, name, escaped value
 }
 
 # What a restore saved before replacing it isn't a backup of the app as it is now.
+# Names arrive in hex, because a name may hold anything.
+name_from() { # hex
+    [[ $1 =~ ^([0-9a-f]{2})*$ ]] || die "bad name"
+    printf '%b' "$(sed 's/../\\x&/g' <<< "$1")" | tr -d '[:cntrl:]'
+}
+
+# Each change to the secrets is a version: both files as they were after it. The log has one line
+# for each change, reading and start: time, version, what, which secret or release, by whom.
+version() { cat "$versions/last" 2>/dev/null || echo 0; }
+note() { mkdir -p "$versions"; echo "$(date -u +%FT%TZ) $(version) $1 $2 ${3:--}" >> "$versions/log"; }
+save_version() { # what, name, by whom
+    local n=$(($(version) + 1))
+    mkdir -p "$versions"
+    cp "$env" "$versions/$n.env"
+    cp "$backup_env" "$versions/$n.backup.env"
+    echo "$n" > "$versions/last"
+    rm -f "$versions/$((n - 20)).env" "$versions/$((n - 20)).backup.env"
+    note "$@"
+}
+begin_change() { lock_secrets; [ "$(version)" != 0 ] || save_version first -; }
+without() { # file, name
+    grep -v "^$2=" "$1" > "$1.new" || true
+    mv "$1.new" "$1"
+}
+
 latest_dump() { ls -1 /var/backups/hemo/"$app"-*.dump 2>/dev/null | grep -v -- -before-restore | sort | tail -n 1 || true; }
 
 # Runs restic with the settings from `hemo setup` and the secrets set with `--backup`.
@@ -312,10 +339,9 @@ SQL
     deploy) # id, sha256, uploaded file, [who, in hex]
         id=$1 sum=$2 upload=$3
         check_id "$id"
-        [[ ${4:-} =~ ^([0-9a-f]{2})*$ ]] || die "bad name"
-        by=$(printf '%b' "$(sed 's/../\\x&/g' <<< "${4:-}")" | tr -d '[:cntrl:]')
+        by=$(name_from "${4:-}")
         lock
-        [ "$(df --output=avail -m "$home" | tail -n 1)" -gt 500 ] || die "less than 500 MB of disk space is left"
+        [ "$(df -Pk "$home" | awk 'END { print $4 }')" -gt 512000 ] || die "less than 500 MB of disk space is left"
         if [ ! -e "$home/releases/$id" ]; then
             mkdir "$home/releases/.$id" 2>/dev/null || true
             install -m 755 "$upload" "$home/releases/.$id/app"
@@ -456,12 +482,79 @@ SQL
         if [ "${1:-}" = -f ]; then trap - HUP PIPE; exec journalctl -t "$app-${slots[0]}" -t "$app-${slots[1]}" -n 50 -o cat -f; fi
         journalctl -t "$app-${slots[0]}" -t "$app-${slots[1]}" -n 200 -o cat --no-pager
         ;;
-    secret-set) # app|backup, name
+    secret-set) # app|backup, name, who in hex
         [[ $2 =~ ^[A-Z][A-Z0-9_]*$ ]] || die "a name has only capital letters, digits and _"
         file=$env; [ "$1" = backup ] && file=$backup_env
+        by=$(name_from "${3:-}")
         value=$(read_secret)
+        begin_change
         set_line "$file" "$2" "$value"
+        save_version set "$2" "$by"
         say "$2 is set"
+        ;;
+    secret-get) # name, who in hex
+        [ -t 1 ] || die "a secret is shown only on a terminal"
+        by=$(name_from "${2:-}")
+        line=$(grep -h "^$1=" "$env" "$backup_env" | head -n 1) || die "there is no secret $1"
+        note read "$1" "$by"
+        line=${line#*=\"}
+        sed 's/\\\(["\\]\)/\1/g' <<< "${line%\"}"
+        ;;
+    secret-history)
+        [ -s "$versions/log" ] || { echo "nothing has been changed since hemo began to keep versions"; exit 0; }
+        printf '%-21s %-8s %-8s %-29s %s\n' TIME VERSION WHAT "SECRET OR RELEASE" BY
+        tail -n 40 "$versions/log" | while read -r at n what name by; do
+            printf '%-21s %-8s %-8s %-29s %s\n' "$at" "$n" "$what" "$name" "$by"
+        done
+        ;;
+    secret-undo) # who in hex, [version]
+        by=$(name_from "$1")
+        lock_secrets
+        to=${2:-$(($(version) - 1))}
+        [[ $to =~ ^[0-9]+$ ]] && [ -e "$versions/$to.env" ] || die "there is no version $to; see \`hemo secrets history\`"
+        # The database no longer takes an older password.
+        { grep -v '^DATABASE_URL=' "$versions/$to.env" || true; grep '^DATABASE_URL=' "$env" || true; } > "$env.new"
+        mv "$env.new" "$env"
+        cp "$versions/$to.backup.env" "$backup_env"
+        save_version undo "to-$to" "$by"
+        say "the secrets are as they were in version $to, except for the database's password"
+        ;;
+    secret-revoke) # name, who in hex
+        [ "$1" != DATABASE_URL ] || die "the app can't run without it; use \`hemo secrets rotate\`"
+        by=$(name_from "${2:-}")
+        grep -qh "^$1=" "$env" "$backup_env" "$versions"/*.env 2>/dev/null || die "there is no secret $1"
+        begin_change
+        for file in "$env" "$backup_env" "$versions"/*.env; do without "$file" "$1"; done
+        save_version revoke "$1" "$by"
+        say "$1 is gone from the secrets and their earlier versions"
+        ;;
+    secret-rotate) # who in hex. The database's password.
+        by=$(name_from "${1:-}")
+        lock
+        serving=$(release_on "$(active_slot)")
+        [ -n "$serving" ] || die "nothing is deployed"
+        url=$(sed -n 's/^DATABASE_URL="\(.*\)"$/\1/p' "$env")
+        [[ $url =~ ^postgres://($app|$app-2):[^@]*@$database_host: ]] || die "DATABASE_URL isn't the one hemo made, so change the password where that database is"
+        old=${BASH_REMATCH[1]} new=$app-2
+        [ "$old" = "$app" ] || new=$app
+        begin_change
+        # Two logins take turns, so that the old password works until nothing uses it. The second
+        # one acts as the first, which goes on owning everything.
+        password=$(openssl rand -hex 24)
+        as_postgres psql -qX -v ON_ERROR_STOP=1 <<SQL
+SELECT 'CREATE ROLE "$app-2" LOGIN IN ROLE "$app"' WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '$app-2') \gexec
+ALTER ROLE "$app-2" SET role = '$app';
+ALTER ROLE "$new" PASSWORD '$password';
+SQL
+        cp "$env" "$env.before"
+        trap 'mv "$env.before" "$env"' EXIT
+        set_line "$env" DATABASE_URL "postgres://$new:$password@$database_host:${url#*"@$database_host:"}"
+        activate "$serving" rotate "$by"
+        trap - EXIT
+        rm -f "$env.before"
+        save_version rotate DATABASE_URL "$by"
+        as_postgres psql -qX -v ON_ERROR_STOP=1 -c "ALTER ROLE \"$old\" PASSWORD NULL"
+        say "the database has a new password, and no longer takes the old one"
         ;;
     secret-list)
         sed 's/=.*//; s/^/app     /' "$env"
@@ -538,7 +631,7 @@ SQL
         restored=${app}_restore replaced=${app}_before_restore
         trap 'rm -rf "$work"; as_postgres dropdb --if-exists "$restored" </dev/null 2>/dev/null' EXIT
         size=$(as_postgres psql -qAtXc "SELECT pg_database_size('$app') / 1000000" </dev/null)
-        [ "$(df --output=avail -m /var/backups/hemo | tail -n 1)" -gt $((size * 3 + 500)) ] || die "there isn't enough disk space to keep the old database beside the new one; nothing was changed"
+        [ "$(df -Pk /var/backups/hemo | awk 'END { print int($4 / 1024) }')" -gt $((size * 3 + 500)) ] || die "there isn't enough disk space to keep the old database beside the new one; nothing was changed"
         # A restore that was cut off after its switch didn't get to this.
         if has_database "$replaced"; then keep_replaced; fi
 

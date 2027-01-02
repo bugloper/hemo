@@ -46,10 +46,10 @@ Status: **"now" exists; P2 to P7 are planned, accepted on 2027-01-01 and not bui
 | Command | | |
 |---|---|---|
 | `secrets set`, `secrets list` | now | |
-| `secrets get ENV NAME` | P2 | On a terminal only, after asking, and recorded |
-| `secrets history`, `secrets undo` | P2 | Versions by number and date, never values |
-| `secrets rotate ENV NAME` | P2 | Where hemo knows how: the database password first |
-| `secrets revoke`, `secrets audit` | P2 | |
+| `secrets get ENV NAME` | now | On a terminal only, after asking, and recorded |
+| `secrets history`, `secrets undo` | now | Versions by number and date, never values |
+| `secrets rotate ENV DATABASE_URL` | now | The database password, without downtime |
+| `secrets revoke ENV NAME` | now | Removes it, also from earlier versions. `history` shows what `audit` was planned for |
 | `secrets edit ENV` | P2 | The encrypted file in Git, through SOPS |
 
 ## Backups and recovery

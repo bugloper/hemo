@@ -541,6 +541,9 @@ Nothing is built or tested the second time. hemo compares the file's SHA-256 wit
 
 - **Only the computer that built a release has it,** and keeps the last 10.
 - **Both servers need the same type of processor,** arm64 or x64.
+- **Secrets have a history.** `hemo secrets history production` lists who changed or read which one, and which version each release started with, never the values. `undo` goes back one change, and the server keeps the last 20 versions. `hemo restart production` applies what you changed.
+- **A new database password** takes one command and no downtime: `hemo secrets rotate production DATABASE_URL`. If the app can't start with it, the old one stays. A key from another company must be replaced there; then use `hemo secrets set`.
+- **A leaked secret:** stop it where it came from first. `hemo secrets revoke production NAME` only removes it from the server, with its earlier versions.
 - **Settings and secrets aren't in a release,** so each server uses its own.
 - **The name in `hemo releases` is what git says on the sender's computer.** It helps a team find out who to ask, and proves nothing.
 

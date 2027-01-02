@@ -180,3 +180,9 @@ Made while adding F5, not reviewed:
 
 110. **Copying hemo into the app stays the default.** It works offline, and hemo is young enough that people will want to read and change it. `--git` is for those who don't.
 111. **`--git` pins a commit, not a branch or a version,** so a build today and one next year get the same code. There is no released version to name yet.
+
+Made while adding P2, not reviewed:
+
+112. **The database password changes by taking turns between two logins,** `app` and `app-2`. Postgres has one password per login, so changing it in place would break the release that is still serving. The second login acts as the first, which goes on owning everything.
+113. **Undo leaves the database password alone,** because the database no longer takes the older one.
+114. **There is no `secrets audit`.** Reads, changes and starts are in one history. It is kept on the server, so someone with full control of it can erase it.

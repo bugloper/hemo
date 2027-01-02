@@ -19,7 +19,7 @@ The [vision](docs/HEMO_VISION.md) is a whole platform. This is the order to buil
 | Step | Scope | Needs | Exit test |
 |---|---|---|---|
 | **P1. Trustworthy on one server** (built) | `backup restore` and `list`, `build`, releases with a digest and a history, the same release in staging and production, `health`, all configuration problems at once | - | A deleted table comes back. A server is rebuilt from its backup on a new machine, timed. Staging's exact release runs in production |
-| **P2. Secrets and identity** | History, undo, rotation, SOPS and age, recovery kit; OpenBao is measured and prepared | P1 | The database password is changed under load without a failed request. A new laptop gets access from the kit alone |
+| **P2. Secrets and identity** (SOPS, recovery kit and OpenBao are left) | History, undo, rotation, SOPS and age, recovery kit; OpenBao is measured and prepared | P1 | The database password is changed under load without a failed request. A new laptop gets access from the kit alone |
 | **P3. Verified releases** | Contents list, scan, signature, check on the server; platform server with zot and OpenBao; Harbor as an option | P1, P2 | A changed file, a wrong signature and a missing one are all refused by the server. The platform server is deleted and rebuilt. Apps keep running without it |
 | **P4. Pipelines** | `hemo ci`, files for GitHub Actions, GitLab and Forgejo, approvals, then Woodpecker with disposable runners, previews | P3 | A hostile pull request finds no secret and reaches no server |
 | **P5. Infrastructure** | DNS providers, managed databases, buckets, point-in-time recovery, containers for other languages, a second provider | P1; **paid accounts** | For each provider: an empty account to a working site, then destroyed, without a manual step |
@@ -59,6 +59,7 @@ Why this order:
 | HTML emails and attachments | Tested. Sent to a local SMTP server and read back with another parser. Not yet through a real mail provider |
 | Languages | Tested |
 | TLS to Postgres, with a provider's own authority | Settings tested. Checked live with Postgres on a Mac that accepts only TLS: it was refused without the authority, with another one, and under another name. Not yet with a managed database |
+| `hemo secrets history`, `undo`, `get`, `revoke`, `rotate` | Tested by CI on real servers while requests run, except `get`. On a test machine, two rotations during 111,803 requests lost none, and a rotation that couldn't start changed nothing |
 | `hemo new --git` | Tested. By hand, an app built and passed its tests with hemo fetched from GitHub |
 | `hemo new`, `hemo generate controller` | Tested; output compiled and run by hand |
 | Worker pool, 503 when full, body limit, graceful shutdown | Checked live only |
