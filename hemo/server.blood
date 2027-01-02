@@ -53,7 +53,7 @@ fn await_database(reached: std.sync.Shared<std.sync.Atomic<bool>>) needs { Datab
 /// The worker side.
 priv layer Worker(boot_id: u64, env: Env, url: str): http.WorkerHandler needs { App, Guard, Database, StaticFiles, Console, Recorder, std.Log, std.sys.Clock } {
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
-        .Reply(if is_static(meta.route_id) { static_file(context_of(boot_id, env, url, meta), req) } else if is_browser(meta.route_id) { browser(context_of(boot_id, env, url, meta), meta.route_id, req) } else if is_console(meta.route_id) { console(meta.route_id, req) } else { answer(boot_id, env, url, meta, mut req) })
+        outcome_of(if is_static(meta.route_id) { static_file(context_of(boot_id, env, url, meta), req) } else if is_browser(meta.route_id) { browser(context_of(boot_id, env, url, meta), meta.route_id, req) } else if is_console(meta.route_id) { console(meta.route_id, req) } else { answer(boot_id, env, url, meta, mut req) })
     }
 }
 
@@ -63,7 +63,7 @@ priv fn random_u64() -> u64 needs { std.sys.Random } fails { std.os.Errno } {
 
 /// Serves the application until SIGINT or SIGTERM, then lets open requests finish.
 pub fn serve(settings: Settings)
-    needs { App, Guard, Database, Mail, Storage, StaticFiles, Recorder, std.Log, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, std.sys.Dns, std.sys.TlsRoots, tls.Tls }
+    needs { App, Guard, Database, Mail, Storage, StaticFiles, Recorder, std.Log, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Random, std.sys.Dns, std.sys.TlsRoots, crypto.Crypto, tls.Tls }
     fails { BootError, http.RouteConflict, http.WorkerLimitExceeded, std.sys.IoError, std.os.Errno }
 {
     check_routes()?
@@ -74,6 +74,7 @@ pub fn serve(settings: Settings)
         std.Malformed { .. } => fail BootError.BadHost { host: settings.host.clone() },
     }
     let boot_id = random_u64()?
+    let topics_key = std.crypto.SipKey.random()?
     let signals = std.sys.Signals.open([.Int, .Term])?
     defer signals.close() ?? ()
     let (server, handle) = http.BoundServer.bind(http.ServerConfig {
@@ -99,7 +100,7 @@ pub fn serve(settings: Settings)
     let out = std.sync.Shared.new_mutex<Vec<RequestRecord>>([])
     defer std.sync.Shared.release_mutex<Vec<RequestRecord>>(move out)
     let release: str = settings.release.clone()
-    provide { http.SseHub.None, Console.Of(settings) } {
+    provide { http.SseHub.MemoryWithKey(topics_key, http.SseHubConfig { max_topics: 100_000 }), Console.Of(settings) } {
         scope {
             let pool = fork { provide { Worker(boot_id, settings.env, url) } { workers.run() } }
             defer std.tasks.Task.join_ok(move pool)
@@ -110,6 +111,8 @@ pub fn serve(settings: Settings)
             defer std.tasks.Task.cancel(move saver)
             let sender = fork { if export is .Some(e) { keep_exporting(e, out, !has_database) } }
             defer std.tasks.Task.cancel(move sender)
+            let listener = fork { if has_database { keep_listening(settings.database_url.expose()) } }
+            defer std.tasks.Task.cancel(move listener)
             let clock = fork { if has_database && !schedules.is_empty() { keep_schedule(schedules) } }
             defer std.tasks.Task.cancel(move clock)
             let crew = fork { if has_database { work_all(settings.job_workers, boot, boot_id, settings.env, url) } }

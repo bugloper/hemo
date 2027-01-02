@@ -147,6 +147,41 @@ fn create(req: http.Request) -> http.Response fails { hemo.Error } {
 
 Not there yet: pages for errors such as 404, which are still JSON, and pages for `hemo generate auth`.
 
+### Pages that change by themselves
+
+Someone adds a post, and everyone looking at the list sees it. Say what changed:
+
+```blood
+let item = hemo.create<Post, PostInput>(input)?
+hemo.changed("posts")?      // in a transaction, this happens when it commits
+```
+
+Add a stream that waits for it. Like any action, it can check who is asking first:
+
+```blood
+@http.get(path: "/live", body_plan: .Worker)
+fn live() -> http.Response fails { hemo.Error }
+
+fn live() -> http.Response fails { hemo.Error } { hemo.live(["posts"])? }
+```
+
+Then mark the part of the page that shows it, which needs an `id`, and load the script in the layout:
+
+```html
+<script src="/hemo/live.js" defer></script>
+<div id="posts" data-live="/posts/live">...</div>
+```
+
+The page fetches itself again and replaces that part. Your views stay the only place that makes HTML.
+
+- **The stream says that something changed, never what.** So a page shows only what its reader may see, and someone who has logged out learns nothing from a stream that is still open.
+- **It catches up** after a deploy, a lost connection or a hidden tab. Hidden tabs hold no connection.
+- **A part isn't replaced while the focus is in it,** so nobody loses what they are typing.
+- **Many readers** spread their requests: with 1,000 of them, over two seconds.
+- **Your own scripts** can use the same stream: `new EventSource("/posts/live").addEventListener("changed", ...)`.
+
+It works across all processes that share a database, and needs one. Each process uses one connection more than `HEMO_DB_POOL`. There are no WebSockets: Blood can accept one, but has nothing yet to run it with on the server.
+
 ## Data
 
 Models are plain structs. Queries run only when you ask, and there is no lazy loading.

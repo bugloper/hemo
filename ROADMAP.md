@@ -10,7 +10,7 @@ The [vision](docs/HEMO_VISION.md) is a whole platform. This is the order to buil
 |---|---|---|
 | **F1. Pages** (built) | Layouts and partials, static files from `public/`, form helpers that show validation errors, messages after a redirect, `generate scaffold --html` | A scaffolded site creates, edits and deletes in a browser, with errors shown beside their fields |
 | **F2. APIs** (built) | OpenAPI description, rate limits per route, access from other sites (CORS) | A client made from the description passes its tests; limits hold under load |
-| **F3. Live** | Server-sent events, and WebSockets if Blood allows | 1,000 open connections don't starve ordinary requests, and survive a deploy by reconnecting |
+| **F3. Live** (built) | Pages that update themselves, over server-sent events. WebSockets wait for Blood | 1,000 open connections don't starve ordinary requests, and survive a deploy by reconnecting |
 | **F4. Comfort** | `hemo dev` with restart on change, associations, email templates and attachments, translations | The example app uses each |
 | **F5. Connections** | TLS to Postgres, a real mail provider, Git dependency instead of a copied framework | Each tried against the real thing |
 
@@ -53,6 +53,7 @@ Why this order:
 | `hemo openapi` | Tested. In CI a client made only from the description uses a generated app, and every answer fits it. By hand: Redocly finds the document valid, and a TypeScript client from `openapi-typescript` used the example app. What routes need to sign in isn't described |
 | Limits for each address on a route | Tested. In CI, of 300 requests at once from each of two addresses, a limit of 20 let only its share through. Counted in each process, not across several servers |
 | Other sites (`HEMO_CORS_ORIGINS`) | Tested, also in CI, and checked in Chrome: a listed page could read and write but not with cookies, and another page could do neither. Not tried in Firefox or Safari |
+| Live pages | Tested. In CI 1,000 pages stay open through a deploy and a rollback under load, and then all hear of a change. Measured on a Mac: 1,000 open pages took 7% off 10,700 requests a second, and a change reached them all in 13 ms. In Chrome a page caught up after a restart and after losing the database, and kept the focus |
 | `hemo new`, `hemo generate controller` | Tested; output compiled and run by hand |
 | Worker pool, 503 when full, body limit, graceful shutdown | Checked live only |
 | `hemo server`, `hemo routes`, `hemo test` | Checked live only |

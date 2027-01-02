@@ -50,6 +50,7 @@ A search of the v0.0.28 source found no multipart, SMTP or S3 signing code.
 4. **Orphan rule.** Neither hemo nor an app can implement `http.Status` for `sql.Error`. hemo needs its own error type.
 5. **A trap ends the process.** `v[i]` out of bounds in a handler: exit 101, all connections dropped.
 6. **Inline handlers block the server.** During a 2 s handler, an unrelated request waited 1.8 s.
+7. **No WebSocket server.** `http` finishes the handshake and hands over a bare connection. Reading, writing and closing frames on it is left to the caller, and a worker can't upgrade (501). Only a client exists.
 
 ## Measurements
 
